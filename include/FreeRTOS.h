@@ -1538,6 +1538,14 @@
     #define traceRETURN_vQueueWaitForMessageRestricted()
 #endif
 
+#ifndef traceENTER_vQueueWaitForMessageRestrictedFromTime
+    #define traceENTER_vQueueWaitForMessageRestrictedFromTime( xQueue, xTimeNow, xTicksToWait, xWaitIndefinitely )
+#endif
+
+#ifndef traceRETURN_vQueueWaitForMessageRestrictedFromTime
+    #define traceRETURN_vQueueWaitForMessageRestrictedFromTime()
+#endif
+
 #ifndef traceENTER_xQueueCreateSet
     #define traceENTER_xQueueCreateSet( uxEventQueueLength )
 #endif
@@ -3409,6 +3417,10 @@ typedef struct xSTATIC_QUEUE
         UBaseType_t uxDummy8;
         uint8_t ucDummy9;
     #endif
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        portSPINLOCK_TYPE xDummySpinlock[ 2 ];
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 } StaticQueue_t;
 typedef StaticQueue_t StaticSemaphore_t;
 

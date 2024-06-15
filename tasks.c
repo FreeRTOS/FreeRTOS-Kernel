@@ -8640,6 +8640,10 @@ STATIC void prvResetNextTaskUnblockTime( void )
 
         if( pxMutexHolder != NULL )
         {
+            #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                BaseType_t xKernelLocked = pdFALSE;
+            #endif
+
             /* A task can only have an inherited priority if it holds the mutex.
              * If the mutex is held by a task then it cannot be given from an
              * interrupt, and if a mutex is given by the holding task then it must
@@ -8648,9 +8652,34 @@ STATIC void prvResetNextTaskUnblockTime( void )
             configASSERT( pxTCB->uxMutexesHeld );
             ( pxTCB->uxMutexesHeld )--;
 
+            #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                {
+                    /* The kernel lock is needed only to move the holder's list items
+                     * when it has inherited a priority. A waiter on this mutex raises
+                     * the priority of the holder in xTaskPriorityInherit() with the
+                     * task spinlock of the queue held, and xQueueGenericSend() holds
+                     * the same spinlock during this call, so any such raise is
+                     * complete before this read. A priority read as not inherited
+                     * here needs no disinherit.
+                     * vTaskPrioritySet() on another core can change the priorities
+                     * between this read and the read below, and when the priority is
+                     * not inherited it sets both to the same value itself. The
+                     * disinherit below runs only with the kernel lock held. */
+                    if( pxTCB->uxPriority != pxTCB->uxBasePriority )
+                    {
+                        kernelENTER_CRITICAL();
+                        xKernelLocked = pdTRUE;
+                    }
+                }
+            #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
             /* Has the holder of the mutex inherited the priority of another
              * task? */
-            if( pxTCB->uxPriority != pxTCB->uxBasePriority )
+            #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                if( ( xKernelLocked != pdFALSE ) && ( pxTCB->uxPriority != pxTCB->uxBasePriority ) )
+            #else
+                if( pxTCB->uxPriority != pxTCB->uxBasePriority )
+            #endif
             {
                 /* Only disinherit if no other mutexes are held. */
                 if( pxTCB->uxMutexesHeld == ( UBaseType_t ) 0 )
@@ -8678,6 +8707,7 @@ STATIC void prvResetNextTaskUnblockTime( void )
                      * any other purpose if this task is running, and it must be
                      * running to give back the mutex. */
                     listSET_LIST_ITEM_VALUE( &( pxTCB->xEventListItem ), ( TickType_t ) configMAX_PRIORITIES - ( TickType_t ) pxTCB->uxPriority );
+
                     prvAddTaskToReadyList( pxTCB );
                     #if ( configNUMBER_OF_CORES > 1 )
                         {
@@ -8709,6 +8739,14 @@ STATIC void prvResetNextTaskUnblockTime( void )
             {
                 mtCOVERAGE_TEST_MARKER();
             }
+
+            #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                if( xKernelLocked != pdFALSE )
+                {
+                    /* We are done accessing the kernel data group. Unlock it. */
+                    kernelEXIT_CRITICAL();
+                }
+            #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
         }
         else
         {
@@ -9792,6 +9830,11 @@ TickType_t uxTaskResetEventItemValue( void )
 
         traceENTER_pvTaskIncrementMutexHeldCount();
 
+        /* With granular locks the caller holds the mutex's queue critical
+         * section, so interrupts are masked and the task cannot move to another
+         * core between reading pxCurrentTCB and the increment. Only the task
+         * itself writes its uxMutexesHeld, so the increment needs no kernel
+         * lock. */
         pxTCB = pxCurrentTCB;
 
         /* If xSemaphoreCreateMutex() is called before any tasks have been created
