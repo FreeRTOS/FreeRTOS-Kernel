@@ -3792,6 +3792,8 @@ void vTaskPriorityDisinheritAfterTimeout( TaskHandle_t const pxMutexHolder,
  * entered.  eTaskConfirmSleepModeStatus() should be called from a short
  * critical section between the timer being stopped and the sleep mode being
  * entered to ensure it is ok to proceed into the sleep mode.
+ *
+ * With granular locks the calling core must hold the scheduler suspension.
  */
 #if ( configUSE_TICKLESS_IDLE != 0 )
     eSleepModeStatus eTaskConfirmSleepModeStatus( void ) PRIVILEGED_FUNCTION;

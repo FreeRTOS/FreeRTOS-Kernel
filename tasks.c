@@ -579,6 +579,15 @@ STATIC const volatile UBaseType_t uxTopUsedPriority = configMAX_PRIORITIES - 1U;
  * from either an ISR or a task. */
 PRIVILEGED_DATA STATIC volatile UBaseType_t uxSchedulerSuspended = ( UBaseType_t ) 0U;
 
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+
+/* Core that holds the scheduler suspension. It must never be requested to yield while
+ * it holds the suspension, as it cannot service the yield until it resumes the
+ * scheduler. Set/cleared under the same locks as uxSchedulerSuspended. */
+    PRIVILEGED_DATA STATIC volatile BaseType_t xSchedulerSuspendedFromCore = -1;
+
+#endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
 #if ( configGENERATE_RUN_TIME_STATS == 1 )
 
 /* Do not move these variables to function scope as doing so prevents the
@@ -688,6 +697,12 @@ STATIC portTASK_FUNCTION_PROTO( prvIdleTask,
  * and its TCB deleted.
  */
 STATIC void prvCheckTasksWaitingTermination( void ) PRIVILEGED_FUNCTION;
+
+/*
+ * Private helper function to remove a task from an event list. This function
+ * is called with the kernel ISR lock held.
+ */
+STATIC BaseType_t prvTaskRemoveFromEventList( const List_t * const pxEventList ) PRIVILEGED_FUNCTION;
 
 /*
  * The currently executing task is entering the Blocked state.  Add the task to
@@ -858,12 +873,30 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
                                                         size_t n );
 
 #endif /* #if ( ( configUSE_TRACE_FACILITY == 1 ) && ( configUSE_STATS_FORMATTING_FUNCTIONS > 0 ) ) */
+
+/*
+ * Helpers used to enter and exit the kernel critical section from a context
+ * that is already inside a data-group critical section (and therefore already
+ * holds the data-group's ISR spinlock with interrupts disabled).
+ *
+ * Unlike kernelENTER_CRITICAL_FROM_ISR/kernelEXIT_CRITICAL_FROM_ISR, these
+ * helpers do not touch the interrupt state: the outer data-group critical
+ * section is responsible for that.  They only acquire/release the kernel
+ * ISR spinlock and adjust the per-core kernel critical-nesting count, so
+ * that callers can safely access kernel-data-group members while remaining
+ * within the surrounding data-group critical section's lock hierarchy.
+ */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+    static void prvKernelEnterISROnlyCritical( void );
+
+    static void prvKernelExitISROnlyCritical( void );
+#endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
 /*-----------------------------------------------------------*/
 
 #if ( configNUMBER_OF_CORES > 1 )
     STATIC void prvCheckForRunStateChange( void )
     {
-        UBaseType_t uxPrevCriticalNesting;
         const TCB_t * pxThisTCB;
         BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
 
@@ -876,6 +909,8 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
 
         while( pxThisTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD )
         {
+            UBaseType_t uxPrevCriticalNesting;
+
             /* We are only here if we just entered a critical section
             * or if we just suspended the scheduler, and another task
             * has requested that we yield.
@@ -886,19 +921,25 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
             * if our state changed again during the reacquisition. */
             uxPrevCriticalNesting = portGET_CRITICAL_NESTING_COUNT( xCoreID );
 
-            if( uxPrevCriticalNesting > 0U )
-            {
+            #if ( portUSING_GRANULAR_LOCKS == 1 )
                 portSET_CRITICAL_NESTING_COUNT( xCoreID, 0U );
-                kernelRELEASE_ISR_LOCK( xCoreID );
-            }
-            else
-            {
-                /* The scheduler is suspended. uxSchedulerSuspended is updated
-                 * only when the task is not requested to yield. */
-                mtCOVERAGE_TEST_MARKER();
-            }
 
+                kernelRELEASE_ISR_LOCK( xCoreID );
+            #else /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+                if( uxPrevCriticalNesting > 0U )
+                {
+                    portSET_CRITICAL_NESTING_COUNT( xCoreID, 0U );
+                    kernelRELEASE_ISR_LOCK( xCoreID );
+                }
+                else
+                {
+                    /* The scheduler is suspended. uxSchedulerSuspended is updated
+                     * only when the task is not requested to yield. */
+                    mtCOVERAGE_TEST_MARKER();
+                }
+            #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
             kernelRELEASE_TASK_LOCK( xCoreID );
+
             portMEMORY_BARRIER();
             configASSERT( pxThisTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD );
 
@@ -913,15 +954,18 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
             portDISABLE_INTERRUPTS();
 
             xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
             kernelGET_TASK_LOCK( xCoreID );
             kernelGET_ISR_LOCK( xCoreID );
 
             portSET_CRITICAL_NESTING_COUNT( xCoreID, uxPrevCriticalNesting );
 
-            if( uxPrevCriticalNesting == 0U )
-            {
-                kernelRELEASE_ISR_LOCK( xCoreID );
-            }
+            #if ( portUSING_GRANULAR_LOCKS == 0 )
+                if( uxPrevCriticalNesting == 0U )
+                {
+                    kernelRELEASE_ISR_LOCK( xCoreID );
+                }
+            #endif
         }
     }
 #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
@@ -4009,6 +4053,15 @@ void vTaskSuspendAll( void )
 
                 kernelGET_TASK_LOCK( xCoreID );
 
+                #if ( portUSING_GRANULAR_LOCKS == 1 )
+                    /* Task lock is acquired here to increase the scheduler suspended count.
+                     * In granular lock, it is possible that prvYieldCore is called with only
+                     * ISR spinlock is acquired in ISR. To remove the gap, the logic is updated
+                     * to acquire the ISR spinlock before check for run state. The logic in
+                     * prvCheckForRunStateChange() is updated accordingly. */
+                    kernelGET_ISR_LOCK( xCoreID );
+                #endif
+
                 /* uxSchedulerSuspended is increased after prvCheckForRunStateChange. The
                  * purpose is to prevent altering the variable when fromISR APIs are readying
                  * it. */
@@ -4026,10 +4079,22 @@ void vTaskSuspendAll( void )
                  * task lock for the core is acquired in prvCheckForRunStateChange. */
                 xCoreID = ( BaseType_t ) portGET_CORE_ID();
 
-                kernelGET_ISR_LOCK( xCoreID );
+                #if ( portUSING_GRANULAR_LOCKS == 0 )
+                    kernelGET_ISR_LOCK( xCoreID );
+                #endif
 
                 /* The scheduler is suspended if uxSchedulerSuspended is non-zero. An increment
                  * is used to allow calls to vTaskSuspendAll() to nest. */
+                #if ( portUSING_GRANULAR_LOCKS == 1 )
+                    {
+                        /* Record the core holding the (outermost) suspension. */
+                        if( uxSchedulerSuspended == 0U )
+                        {
+                            xSchedulerSuspendedFromCore = xCoreID;
+                        }
+                    }
+                #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
                 ++uxSchedulerSuspended;
                 kernelRELEASE_ISR_LOCK( xCoreID );
 
@@ -4138,6 +4203,15 @@ BaseType_t xTaskResumeAll( void )
             uxSchedulerSuspended = ( UBaseType_t ) ( uxSchedulerSuspended - 1U );
             #if ( configNUMBER_OF_CORES > 1 )
                 {
+                    #if ( portUSING_GRANULAR_LOCKS == 1 )
+                        {
+                            if( uxSchedulerSuspended == 0U )
+                            {
+                                xSchedulerSuspendedFromCore = -1;
+                            }
+                        }
+                    #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
                     kernelRELEASE_TASK_LOCK( xCoreID );
                 }
             #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
@@ -4810,62 +4884,94 @@ BaseType_t xTaskCatchUpTicks( TickType_t xTicksToCatchUp )
                  * scheduler is suspended. */
                 ( void ) uxListRemove( &( pxTCB->xStateListItem ) );
 
-                /* Is the task waiting on an event also?  If so remove it from
-                 * the event list too.  Interrupts can touch the event list item,
-                 * even though the scheduler is suspended, so a critical section
-                 * is used. */
-                kernelENTER_CRITICAL();
-                {
-                    if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
+                #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
                     {
-                        ( void ) uxListRemove( &( pxTCB->xEventListItem ) );
+                        /* A task on another core checks the event list of the object
+                         * under the lock of the object only. The event list item is
+                         * removed after prvYieldForTask() in the same kernel critical
+                         * section, so a core that finds the list empty also finds any
+                         * yield requested for its core, pended under its TCB spinlock or
+                         * sent as a yield interrupt. */
+                        kernelENTER_CRITICAL();
+                        {
+                            /* Place the unblocked task into the appropriate ready list. */
+                            prvAddTaskToReadyList( pxTCB );
+                            taskYIELD_ANY_CORE_IF_USING_PREEMPTION( pxTCB );
 
-                        /* This lets the task know it was forcibly removed from the
-                         * blocked state so it should not re-evaluate its block time and
-                         * then block again. */
-                        pxTCB->ucDelayAborted = ( uint8_t ) pdTRUE;
-                    }
-                    else
-                    {
-                        mtCOVERAGE_TEST_MARKER();
-                    }
-                }
-                kernelEXIT_CRITICAL();
-
-                /* Place the unblocked task into the appropriate ready list. */
-                prvAddTaskToReadyList( pxTCB );
-
-                /* A task being unblocked cannot cause an immediate context
-                 * switch if preemption is turned off. */
-                #if ( configUSE_PREEMPTION == 1 )
-                    {
-                        #if ( configNUMBER_OF_CORES == 1 )
+                            if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
                             {
-                                /* Preemption is on, but a context switch should only be
-                                 * performed if the unblocked task has a priority that is
-                                 * higher than the currently executing task. */
-                                if( pxTCB->uxPriority > pxCurrentTCB->uxPriority )
-                                {
-                                    /* Pend the yield to be performed when the scheduler
-                                     * is unsuspended. */
-                                    xYieldPendings[ 0 ] = pdTRUE;
-                                }
-                                else
-                                {
-                                    mtCOVERAGE_TEST_MARKER();
-                                }
+                                ( void ) uxListRemove( &( pxTCB->xEventListItem ) );
+
+                                /* This lets the task know it was forcibly removed from the
+                                 * blocked state so it should not re-evaluate its block time and
+                                 * then block again. */
+                                pxTCB->ucDelayAborted = ( uint8_t ) pdTRUE;
                             }
-                        #else /* #if ( configNUMBER_OF_CORES == 1 ) */
+                            else
                             {
-                                kernelENTER_CRITICAL();
-                                {
-                                    prvYieldForTask( pxTCB );
-                                }
-                                kernelEXIT_CRITICAL();
+                                mtCOVERAGE_TEST_MARKER();
                             }
-                        #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
+                        }
+                        kernelEXIT_CRITICAL();
                     }
-                #endif /* #if ( configUSE_PREEMPTION == 1 ) */
+                #else /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+                    /* Is the task waiting on an event also?  If so remove it from
+                     * the event list too.  Interrupts can touch the event list item,
+                     * even though the scheduler is suspended, so a critical section
+                     * is used. */
+                    kernelENTER_CRITICAL();
+                    {
+                        if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
+                        {
+                            ( void ) uxListRemove( &( pxTCB->xEventListItem ) );
+
+                            /* This lets the task know it was forcibly removed from the
+                             * blocked state so it should not re-evaluate its block time and
+                             * then block again. */
+                            pxTCB->ucDelayAborted = ( uint8_t ) pdTRUE;
+                        }
+                        else
+                        {
+                            mtCOVERAGE_TEST_MARKER();
+                        }
+                    }
+                    kernelEXIT_CRITICAL();
+
+                    /* Place the unblocked task into the appropriate ready list. */
+                    prvAddTaskToReadyList( pxTCB );
+
+                    /* A task being unblocked cannot cause an immediate context
+                     * switch if preemption is turned off. */
+                    #if ( configUSE_PREEMPTION == 1 )
+                        {
+                            #if ( configNUMBER_OF_CORES == 1 )
+                                {
+                                    /* Preemption is on, but a context switch should only be
+                                     * performed if the unblocked task has a priority that is
+                                     * higher than the currently executing task. */
+                                    if( pxTCB->uxPriority > pxCurrentTCB->uxPriority )
+                                    {
+                                        /* Pend the yield to be performed when the scheduler
+                                         * is unsuspended. */
+                                        xYieldPendings[ 0 ] = pdTRUE;
+                                    }
+                                    else
+                                    {
+                                        mtCOVERAGE_TEST_MARKER();
+                                    }
+                                }
+                            #else /* #if ( configNUMBER_OF_CORES == 1 ) */
+                                {
+                                    kernelENTER_CRITICAL();
+                                    {
+                                        prvYieldForTask( pxTCB );
+                                    }
+                                    kernelEXIT_CRITICAL();
+                                }
+                            #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
+                        }
+                    #endif /* #if ( configUSE_PREEMPTION == 1 ) */
+                #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
             }
             else
             {
@@ -4888,7 +4994,19 @@ BaseType_t xTaskIncrementTick( void )
     TickType_t xItemValue;
     BaseType_t xSwitchRequired = pdFALSE;
 
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        UBaseType_t uxSavedInterruptStatus;
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configUSE_TICK_HOOK == 1 ) )
+        BaseType_t xApplicationTickRequired = pdFALSE;
+    #endif
+
     traceENTER_xTaskIncrementTick();
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        uxSavedInterruptStatus = kernelENTER_CRITICAL_FROM_ISR();
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
     /* Called by the portable layer each time a tick interrupt occurs.
      * Increments the tick then checks to see if the new tick value will cause any
@@ -4966,16 +5084,20 @@ BaseType_t xTaskIncrementTick( void )
                     /* It is time to remove the item from the Blocked state. */
                     listREMOVE_ITEM( &( pxTCB->xStateListItem ) );
 
-                    /* Is the task waiting on an event also?  If so remove
-                     * it from the event list. */
-                    if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
-                    {
-                        listREMOVE_ITEM( &( pxTCB->xEventListItem ) );
-                    }
-                    else
-                    {
-                        mtCOVERAGE_TEST_MARKER();
-                    }
+                    #if ( !( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) )
+                        {
+                            /* Is the task waiting on an event also?  If so remove
+                             * it from the event list. */
+                            if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
+                            {
+                                listREMOVE_ITEM( &( pxTCB->xEventListItem ) );
+                            }
+                            else
+                            {
+                                mtCOVERAGE_TEST_MARKER();
+                            }
+                        }
+                    #endif /* #if ( !( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) ) */
 
                     /* Place the unblocked task into the appropriate ready
                      * list. */
@@ -5011,6 +5133,24 @@ BaseType_t xTaskIncrementTick( void )
                             #endif /* #if( configNUMBER_OF_CORES == 1 ) */
                         }
                     #endif /* #if ( configUSE_PREEMPTION == 1 ) */
+
+                    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                        {
+                            /* A task on another core checks the event list of the object
+                             * under the lock of the object only. The event list item is
+                             * removed after prvYieldForTask(), so a core that finds the list
+                             * empty also finds any yield requested for its core, pended under
+                             * its TCB spinlock or sent as a yield interrupt. */
+                            if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
+                            {
+                                listREMOVE_ITEM( &( pxTCB->xEventListItem ) );
+                            }
+                            else
+                            {
+                                mtCOVERAGE_TEST_MARKER();
+                            }
+                        }
+                    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
                 }
             }
         }
@@ -5057,7 +5197,15 @@ BaseType_t xTaskIncrementTick( void )
                  * count is being unwound (when the scheduler is being unlocked). */
                 if( xPendedTicks == ( TickType_t ) 0 )
                 {
-                    vApplicationTickHook();
+                    #if ( portUSING_GRANULAR_LOCKS == 1 )
+                        {
+                            xApplicationTickRequired = pdTRUE;
+                        }
+                    #else
+                        {
+                            vApplicationTickHook();
+                        }
+                    #endif
                 }
                 else
                 {
@@ -5121,10 +5269,49 @@ BaseType_t xTaskIncrementTick( void )
          * scheduler is locked. */
         #if ( configUSE_TICK_HOOK == 1 )
             {
-                vApplicationTickHook();
+                #if ( portUSING_GRANULAR_LOCKS == 1 )
+                    {
+                        xApplicationTickRequired = pdTRUE;
+                    }
+                #else
+                    {
+                        vApplicationTickHook();
+                    }
+                #endif
             }
-        #endif
+        #endif /* configUSE_TICK_HOOK */
     }
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        kernelEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configUSE_TICK_HOOK == 1 ) )
+        {
+            /* In order not to violate granular lock critical section hierarchy, calling
+             * the vApplicationTickHook when leaving the kernel critical section. */
+            if( xApplicationTickRequired == pdTRUE )
+            {
+                vApplicationTickHook();
+
+                #if ( configUSE_PREEMPTION == 1 )
+                    /* The hook can ready a task that preempts the task of this
+                     * core. vTaskSwitchContext() checks the suspension again
+                     * under the kernel lock. If another core has suspended the
+                     * scheduler since the hook ran, the yield stays pended and a
+                     * later tick requests it. */
+                    if( ( uxSchedulerSuspended == ( UBaseType_t ) 0U ) && ( xYieldPendings[ portGET_CORE_ID() ] != pdFALSE ) )
+                    {
+                        xSwitchRequired = pdTRUE;
+                    }
+                    else
+                    {
+                        mtCOVERAGE_TEST_MARKER();
+                    }
+                #endif /* #if ( configUSE_PREEMPTION == 1 ) */
+            }
+        }
+    #endif
 
     traceRETURN_xTaskIncrementTick( xSwitchRequired );
 
@@ -5460,8 +5647,13 @@ void vTaskPlaceOnEventList( List_t * const pxEventList,
 
     configASSERT( pxEventList );
 
-    /* THIS FUNCTION MUST BE CALLED WITH THE
-     * SCHEDULER SUSPENDED AND THE QUEUE BEING ACCESSED LOCKED. */
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        /* Suspend the kernel data group as we are about to access its members */
+        vTaskSuspendAll();
+    #else /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+        /* THIS FUNCTION MUST BE CALLED WITH THE
+         * SCHEDULER SUSPENDED AND THE QUEUE BEING ACCESSED LOCKED. */
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
     /* Place the event list item of the TCB in the appropriate event list.
      * This is placed in the list in priority order so the highest priority task
@@ -5478,6 +5670,11 @@ void vTaskPlaceOnEventList( List_t * const pxEventList,
 
     prvAddCurrentTaskToDelayedList( xTicksToWait, pdTRUE );
 
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        /* We are done accessing the kernel data group. Resume it. */
+        ( void ) xTaskResumeAll();
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
     traceRETURN_vTaskPlaceOnEventList();
 }
 /*-----------------------------------------------------------*/
@@ -5490,9 +5687,15 @@ void vTaskPlaceOnUnorderedEventList( List_t * pxEventList,
 
     configASSERT( pxEventList );
 
-    /* THIS FUNCTION MUST BE CALLED WITH THE SCHEDULER SUSPENDED.  It is used by
-     * the event groups implementation. */
-    configASSERT( uxSchedulerSuspended != ( UBaseType_t ) 0U );
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        /* Suspend the kernel data group as we are about to access its members */
+        vTaskSuspendAll();
+    #else /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+        /* THIS FUNCTION MUST BE CALLED WITH THE SCHEDULER SUSPENDED.  It is used by
+         * the event groups implementation. */
+        configASSERT( uxSchedulerSuspended != ( UBaseType_t ) 0U );
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
     /* Store the item value in the event list item.  It is safe to access the
      * event list item here as interrupts won't access the event list item of a
@@ -5507,6 +5710,11 @@ void vTaskPlaceOnUnorderedEventList( List_t * pxEventList,
     listINSERT_END( pxEventList, &( pxCurrentTCB->xEventListItem ) );
 
     prvAddCurrentTaskToDelayedList( xTicksToWait, pdTRUE );
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        /* We are done accessing the kernel data group. Resume it. */
+        ( void ) xTaskResumeAll();
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
     traceRETURN_vTaskPlaceOnUnorderedEventList();
 }
@@ -5553,93 +5761,130 @@ void vTaskPlaceOnUnorderedEventList( List_t * pxEventList,
 
 BaseType_t xTaskRemoveFromEventList( const List_t * const pxEventList )
 {
-    TCB_t * pxUnblockedTCB;
     BaseType_t xReturn;
 
     traceENTER_xTaskRemoveFromEventList( pxEventList );
 
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        /* Lock the kernel data group as we are about to access its members */
+        prvKernelEnterISROnlyCritical();
+        {
+            xReturn = prvTaskRemoveFromEventList( pxEventList );
+        }
+        prvKernelExitISROnlyCritical();
+    #else
+        xReturn = prvTaskRemoveFromEventList( pxEventList );
+    #endif
+
+    traceRETURN_xTaskRemoveFromEventList( xReturn );
+    return xReturn;
+}
+
+/*-----------------------------------------------------------*/
+
+STATIC BaseType_t prvTaskRemoveFromEventList( const List_t * const pxEventList )
+{
+    TCB_t * pxUnblockedTCB;
+    BaseType_t xReturn;
+
     /* THIS FUNCTION MUST BE CALLED FROM A CRITICAL SECTION.  It can also be
      * called from a critical section within an ISR. */
 
-    /* The event list is sorted in priority order, so the first in the list can
-     * be removed as it is known to be the highest priority.  Remove the TCB from
-     * the delayed list, and add it to the ready list.
-     *
-     * If an event is for a queue that is locked then this function will never
-     * get called - the lock count on the queue will get modified instead.  This
-     * means exclusive access to the event list is guaranteed here.
-     *
-     * This function assumes that a check has already been made to ensure that
-     * pxEventList is not empty. */
-    /* MISRA Ref 11.5.3 [Void pointer assignment] */
-    /* More details at: https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/main/MISRA.md#rule-115 */
-    /* coverity[misra_c_2012_rule_11_5_violation] */
-    pxUnblockedTCB = listGET_OWNER_OF_HEAD_ENTRY( pxEventList );
-    configASSERT( pxUnblockedTCB );
-    listREMOVE_ITEM( &( pxUnblockedTCB->xEventListItem ) );
-
-    if( uxSchedulerSuspended == ( UBaseType_t ) 0U )
+    #if ( portUSING_GRANULAR_LOCKS == 1 )
+        /* With granular locks the caller checks the event list before the kernel
+         * lock is held. A removal on another core can empty the list in between,
+         * so the list is checked again here. */
+        if( listLIST_IS_EMPTY( pxEventList ) == pdFALSE )
+    #endif
     {
-        listREMOVE_ITEM( &( pxUnblockedTCB->xStateListItem ) );
-        prvAddTaskToReadyList( pxUnblockedTCB );
+        /* The event list is sorted in priority order, so the first in the list can
+         * be removed as it is known to be the highest priority.  Remove the TCB from
+         * the delayed list, and add it to the ready list.
+         *
+         * If an event is for a queue that is locked then this function will never
+         * get called - the lock count on the queue will get modified instead.  This
+         * means exclusive access to the event list is guaranteed here.
+         *
+         * This function assumes that a check has already been made to ensure that
+         * pxEventList is not empty. */
+        /* MISRA Ref 11.5.3 [Void pointer assignment] */
+        /* More details at: https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/main/MISRA.md#rule-115 */
+        /* coverity[misra_c_2012_rule_11_5_violation] */
+        pxUnblockedTCB = listGET_OWNER_OF_HEAD_ENTRY( pxEventList );
+        configASSERT( pxUnblockedTCB );
+        listREMOVE_ITEM( &( pxUnblockedTCB->xEventListItem ) );
 
-        #if ( configUSE_TICKLESS_IDLE != 0 )
-            {
-                /* If a task is blocked on a kernel object then xNextTaskUnblockTime
-                 * might be set to the blocked task's time out time.  If the task is
-                 * unblocked for a reason other than a timeout xNextTaskUnblockTime is
-                 * normally left unchanged, because it is automatically reset to a new
-                 * value when the tick count equals xNextTaskUnblockTime.  However if
-                 * tickless idling is used it might be more important to enter sleep mode
-                 * at the earliest possible time - so reset xNextTaskUnblockTime here to
-                 * ensure it is updated at the earliest possible time. */
-                prvResetNextTaskUnblockTime();
-            }
-        #endif
-    }
-    else
-    {
-        /* The delayed and ready lists cannot be accessed, so hold this task
-         * pending until the scheduler is resumed. */
-        listINSERT_END( &( xPendingReadyList ), &( pxUnblockedTCB->xEventListItem ) );
-    }
-
-    #if ( configNUMBER_OF_CORES == 1 )
+        if( uxSchedulerSuspended == ( UBaseType_t ) 0U )
         {
-            if( pxUnblockedTCB->uxPriority > pxCurrentTCB->uxPriority )
-            {
-                /* Return true if the task removed from the event list has a higher
-                 * priority than the calling task.  This allows the calling task to know if
-                 * it should force a context switch now. */
-                xReturn = pdTRUE;
+            listREMOVE_ITEM( &( pxUnblockedTCB->xStateListItem ) );
+            prvAddTaskToReadyList( pxUnblockedTCB );
 
-                /* Mark that a yield is pending in case the user is not using the
-                 * "xHigherPriorityTaskWoken" parameter to an ISR safe FreeRTOS function. */
-                xYieldPendings[ 0 ] = pdTRUE;
+            #if ( configUSE_TICKLESS_IDLE != 0 )
+                {
+                    /* If a task is blocked on a kernel object then xNextTaskUnblockTime
+                     * might be set to the blocked task's time out time.  If the task is
+                     * unblocked for a reason other than a timeout xNextTaskUnblockTime is
+                     * normally left unchanged, because it is automatically reset to a new
+                     * value when the tick count equals xNextTaskUnblockTime.  However if
+                     * tickless idling is used it might be more important to enter sleep mode
+                     * at the earliest possible time - so reset xNextTaskUnblockTime here to
+                     * ensure it is updated at the earliest possible time. */
+                    prvResetNextTaskUnblockTime();
+                }
+            #endif
+        }
+        else
+        {
+            /* The delayed and ready lists cannot be accessed, so hold this task
+             * pending until the scheduler is resumed. */
+            listINSERT_END( &( xPendingReadyList ), &( pxUnblockedTCB->xEventListItem ) );
+        }
+
+        #if ( configNUMBER_OF_CORES == 1 )
+            {
+                if( pxUnblockedTCB->uxPriority > pxCurrentTCB->uxPriority )
+                {
+                    /* Return true if the task removed from the event list has a higher
+                     * priority than the calling task.  This allows the calling task to know if
+                     * it should force a context switch now. */
+                    xReturn = pdTRUE;
+
+                    /* Mark that a yield is pending in case the user is not using the
+                     * "xHigherPriorityTaskWoken" parameter to an ISR safe FreeRTOS function. */
+                    xYieldPendings[ 0 ] = pdTRUE;
+                }
+                else
+                {
+                    xReturn = pdFALSE;
+                }
             }
-            else
+        #else /* #if ( configNUMBER_OF_CORES == 1 ) */
             {
                 xReturn = pdFALSE;
-            }
-        }
-    #else /* #if ( configNUMBER_OF_CORES == 1 ) */
-        {
-            xReturn = pdFALSE;
 
-            #if ( configUSE_PREEMPTION == 1 )
-                {
-                    prvYieldForTask( pxUnblockedTCB );
-
-                    if( xYieldPendings[ portGET_CORE_ID() ] != pdFALSE )
+                #if ( configUSE_PREEMPTION == 1 )
                     {
-                        xReturn = pdTRUE;
-                    }
-                }
-            #endif /* #if ( configUSE_PREEMPTION == 1 ) */
-        }
-    #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
+                        prvYieldForTask( pxUnblockedTCB );
 
-    traceRETURN_xTaskRemoveFromEventList( xReturn );
+                        if( xYieldPendings[ portGET_CORE_ID() ] != pdFALSE )
+                        {
+                            xReturn = pdTRUE;
+                        }
+                    }
+                #endif /* #if ( configUSE_PREEMPTION == 1 ) */
+            }
+        #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
+    }
+
+    #if ( portUSING_GRANULAR_LOCKS == 1 )
+        else
+        {
+            /* The pxEventList was emptied before we entered the critical
+             * section, Nothing to do except return pdFALSE. */
+            xReturn = pdFALSE;
+        }
+    #endif
+
     return xReturn;
 }
 /*-----------------------------------------------------------*/
@@ -5708,7 +5953,7 @@ void vTaskRemoveFromUnorderedEventList( ListItem_t * pxEventListItem,
                     }
                     kernelEXIT_CRITICAL();
                 }
-            #endif
+            #endif /* if ( configUSE_PREEMPTION == 1 ) */
         }
     #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
 
@@ -5736,9 +5981,19 @@ void vTaskInternalSetTimeOutState( TimeOut_t * const pxTimeOut )
 {
     traceENTER_vTaskInternalSetTimeOutState( pxTimeOut );
 
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        /* Lock the kernel data group as we are about to access its members */
+        prvKernelEnterISROnlyCritical();
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
     /* For internal use only as it does not use a critical section. */
     pxTimeOut->xOverflowCount = xNumOfOverflows;
     pxTimeOut->xTimeOnEntering = xTickCount;
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        /* We are done accessing the kernel data group. Unlock it. */
+        prvKernelExitISROnlyCritical();
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
     traceRETURN_vTaskInternalSetTimeOutState();
 }
@@ -6105,9 +6360,21 @@ STATIC portTASK_FUNCTION( prvIdleTask,
 
         eSleepModeStatus eReturn = eStandardSleep;
 
+        #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+            UBaseType_t uxSavedInterruptStatus;
+        #endif
+
         traceENTER_eTaskConfirmSleepModeStatus();
 
-        /* This function must be called from a critical section. */
+        #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+            /* The caller has the scheduler suspended, which holds the kernel task
+             * lock, and has interrupts masked. The kernel ISR lock excludes the
+             * interrupts of the other cores. Its exit restores the interrupt mask
+             * of the caller and does not yield. */
+            uxSavedInterruptStatus = kernelENTER_CRITICAL_FROM_ISR();
+        #else /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+            /* This function must be called from a critical section. */
+        #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
         if( listCURRENT_LIST_LENGTH( &xPendingReadyList ) != 0U )
         {
@@ -6140,6 +6407,11 @@ STATIC portTASK_FUNCTION( prvIdleTask,
         {
             mtCOVERAGE_TEST_MARKER();
         }
+
+        #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+            /* We are done accessing the kernel data group. Unlock it. */
+            kernelEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );
+        #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
         traceRETURN_eTaskConfirmSleepModeStatus( eReturn );
 
@@ -6768,22 +7040,47 @@ STATIC void prvResetNextTaskUnblockTime( void )
         }
         else
         {
-            #if ( configNUMBER_OF_CORES > 1 )
-                kernelENTER_CRITICAL();
-            #endif
-            {
-                if( uxSchedulerSuspended == ( UBaseType_t ) 0U )
+            #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
                 {
-                    xReturn = taskSCHEDULER_RUNNING;
+                    UBaseType_t uxSavedInterruptStatus;
+
+                    /* The scheduler is suspended for the caller only if the caller's core holds
+                     * the suspension. Only that core writes its own ID as the holder, so the read
+                     * needs no lock. Interrupts are masked so that the caller cannot move to
+                     * another core between reading its core ID and comparing it. */
+                    uxSavedInterruptStatus = portSET_INTERRUPT_MASK();
+                    {
+                        if( xSchedulerSuspendedFromCore == ( BaseType_t ) portGET_CORE_ID() )
+                        {
+                            xReturn = taskSCHEDULER_SUSPENDED;
+                        }
+                        else
+                        {
+                            xReturn = taskSCHEDULER_RUNNING;
+                        }
+                    }
+                    portCLEAR_INTERRUPT_MASK( uxSavedInterruptStatus );
                 }
-                else
+            #else /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
                 {
-                    xReturn = taskSCHEDULER_SUSPENDED;
+                    #if ( configNUMBER_OF_CORES > 1 )
+                        kernelENTER_CRITICAL();
+                    #endif
+                    {
+                        if( uxSchedulerSuspended == ( UBaseType_t ) 0U )
+                        {
+                            xReturn = taskSCHEDULER_RUNNING;
+                        }
+                        else
+                        {
+                            xReturn = taskSCHEDULER_SUSPENDED;
+                        }
+                    }
+                    #if ( configNUMBER_OF_CORES > 1 )
+                        kernelEXIT_CRITICAL();
+                    #endif
                 }
-            }
-            #if ( configNUMBER_OF_CORES > 1 )
-                kernelEXIT_CRITICAL();
-            #endif
+            #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
         }
 
         traceRETURN_xTaskGetSchedulerState( xReturn );
@@ -7190,11 +7487,24 @@ STATIC void prvResetNextTaskUnblockTime( void )
 
             if( xSchedulerRunning != pdFALSE )
             {
-                if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
-                {
-                    kernelGET_TASK_LOCK( xCoreID );
-                    kernelGET_ISR_LOCK( xCoreID );
-                }
+                /* When using granular locks, the critical section nesting count
+                 * might have already been incremented if this call is a nested
+                 * call from a data group critical section. Hence, we have to
+                 * acquire the kernel task and ISR locks unconditionally. */
+                #if ( portUSING_GRANULAR_LOCKS == 1 )
+                    {
+                        kernelGET_TASK_LOCK( xCoreID );
+                        kernelGET_ISR_LOCK( xCoreID );
+                    }
+                #else /* portUSING_GRANULAR_LOCKS */
+                    {
+                        if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+                        {
+                            kernelGET_TASK_LOCK( xCoreID );
+                            kernelGET_ISR_LOCK( xCoreID );
+                        }
+                    }
+                #endif /* portUSING_GRANULAR_LOCKS */
 
                 portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID );
 
@@ -7228,7 +7538,6 @@ STATIC void prvResetNextTaskUnblockTime( void )
     }
 
 #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
-
 /*-----------------------------------------------------------*/
 
 #if ( configNUMBER_OF_CORES > 1 )
@@ -7244,10 +7553,18 @@ STATIC void prvResetNextTaskUnblockTime( void )
         {
             uxSavedInterruptStatus = portSET_INTERRUPT_MASK_FROM_ISR();
 
-            if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
-            {
-                kernelGET_ISR_LOCK( xCoreID );
-            }
+            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                {
+                    kernelGET_ISR_LOCK( xCoreID );
+                }
+            #else /* portUSING_GRANULAR_LOCKS */
+                {
+                    if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+                    {
+                        kernelGET_ISR_LOCK( xCoreID );
+                    }
+                }
+            #endif /* portUSING_GRANULAR_LOCKS */
 
             portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID );
         }
@@ -7329,32 +7646,74 @@ STATIC void prvResetNextTaskUnblockTime( void )
 
             if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) > 0U )
             {
-                portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
-
-                if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
-                {
-                    BaseType_t xYieldCurrentTask;
-
-                    /* Get the xYieldPending stats inside the critical section. */
-                    xYieldCurrentTask = xYieldPendings[ xCoreID ];
-
-                    kernelRELEASE_ISR_LOCK( xCoreID );
-                    kernelRELEASE_TASK_LOCK( xCoreID );
-                    portENABLE_INTERRUPTS();
-
-                    /* When a task yields in a critical section it just sets
-                     * xYieldPending to true. So now that we have exited the
-                     * critical section check if xYieldPending is true, and
-                     * if so yield. */
-                    if( xYieldCurrentTask != pdFALSE )
+                #if ( portUSING_GRANULAR_LOCKS == 1 )
                     {
-                        portYIELD();
+                        BaseType_t xYieldCurrentTask;
+
+                        /* Get the xYieldPending status inside the critical section. */
+                        if( xYieldPendings[ xCoreID ] == pdTRUE )
+                        {
+                            xYieldCurrentTask = pdTRUE;
+                        }
+                        else
+                        {
+                            xYieldCurrentTask = pdFALSE;
+                        }
+
+                        /* Release the ISR and task locks first when using granular locks. */
+                        kernelRELEASE_ISR_LOCK( xCoreID );
+                        kernelRELEASE_TASK_LOCK( xCoreID );
+                        portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+                        if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+                        {
+                            portENABLE_INTERRUPTS();
+
+                            /* When a task yields in a critical section it just sets
+                             * xYieldPending to true. So now that we have exited the
+                             * critical section check if xYieldPending is true, and
+                             * if so yield. */
+                            if( xYieldCurrentTask != pdFALSE )
+                            {
+                                portYIELD();
+                            }
+                        }
+                        else
+                        {
+                            mtCOVERAGE_TEST_MARKER();
+                        }
                     }
-                }
-                else
-                {
-                    mtCOVERAGE_TEST_MARKER();
-                }
+                #else /* portUSING_GRANULAR_LOCKS */
+                    {
+                        /* Decrement first; release locks and enable interrupts when count reaches zero. */
+                        portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+                        if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+                        {
+                            BaseType_t xYieldCurrentTask;
+
+                            /* Get the xYieldPending stats inside the critical section. */
+                            xYieldCurrentTask = xYieldPendings[ xCoreID ];
+
+                            kernelRELEASE_ISR_LOCK( xCoreID );
+                            kernelRELEASE_TASK_LOCK( xCoreID );
+                            portENABLE_INTERRUPTS();
+
+                            /* When a task yields in a critical section it just sets
+                             * xYieldPending to true. So now that we have exited the
+                             * critical section check if xYieldPending is true, and
+                             * if so yield. */
+                            if( xYieldCurrentTask != pdFALSE )
+                            {
+                                portYIELD();
+                            }
+                        }
+                        else
+                        {
+                            mtCOVERAGE_TEST_MARKER();
+                        }
+                    }
+                #endif /* portUSING_GRANULAR_LOCKS */
             }
             else
             {
@@ -7390,17 +7749,28 @@ STATIC void prvResetNextTaskUnblockTime( void )
 
             if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) > 0U )
             {
-                portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+                #if ( portUSING_GRANULAR_LOCKS == 1 )
+                    {
+                        kernelRELEASE_ISR_LOCK( xCoreID );
 
-                if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
-                {
-                    kernelRELEASE_ISR_LOCK( xCoreID );
-                    portCLEAR_INTERRUPT_MASK_FROM_ISR( uxSavedInterruptStatus );
-                }
-                else
-                {
-                    mtCOVERAGE_TEST_MARKER();
-                }
+                        portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+                        if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+                        {
+                            portCLEAR_INTERRUPT_MASK_FROM_ISR( uxSavedInterruptStatus );
+                        }
+                    }
+                #else /* portUSING_GRANULAR_LOCKS */
+                    {
+                        portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+                        if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+                        {
+                            kernelRELEASE_ISR_LOCK( xCoreID );
+                            portCLEAR_INTERRUPT_MASK_FROM_ISR( uxSavedInterruptStatus );
+                        }
+                    }
+                #endif /* portUSING_GRANULAR_LOCKS */
             }
             else
             {
@@ -7416,6 +7786,44 @@ STATIC void prvResetNextTaskUnblockTime( void )
     }
 
 #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
+/*-----------------------------------------------------------*/
+
+/* Used inside the critical section of another data group, with interrupts
+ * disabled. The run state is not checked here, because the core cannot yield
+ * while it holds the spinlocks of the outer section. */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+    static void prvKernelEnterISROnlyCritical( void )
+    {
+        if( xSchedulerRunning != pdFALSE )
+        {
+            const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+            configASSERT( portGET_CRITICAL_NESTING_COUNT( xCoreID ) > 0U );
+
+            /* Take only the ISR lock, not the task lock. */
+            kernelGET_ISR_LOCK( xCoreID );
+
+            portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+        }
+    }
+/*-----------------------------------------------------------*/
+
+    static void prvKernelExitISROnlyCritical( void )
+    {
+        if( xSchedulerRunning != pdFALSE )
+        {
+            const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+            configASSERT( portGET_CRITICAL_NESTING_COUNT( xCoreID ) > 0U );
+
+            /* Release only the ISR lock. */
+            kernelRELEASE_ISR_LOCK( xCoreID );
+
+            portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+        }
+    }
+#endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
 /*-----------------------------------------------------------*/
 
 #if ( configUSE_STATS_FORMATTING_FUNCTIONS > 0 )
@@ -8338,6 +8746,8 @@ TickType_t uxTaskResetEventItemValue( void )
                 #else /* #if ( configNUMBER_OF_CORES == 1 ) */
                     {
                         #if ( configUSE_PREEMPTION == 1 )
+                            /* Yield for the unblocked task is required even when scheduler
+                             * is suspended. */
                             {
                                 prvYieldForTask( pxTCB );
 
@@ -8472,6 +8882,8 @@ TickType_t uxTaskResetEventItemValue( void )
                 #else /* #if ( configNUMBER_OF_CORES == 1 ) */
                     {
                         #if ( configUSE_PREEMPTION == 1 )
+                            /* Yield for the unblocked task is required even when scheduler
+                             * is suspended. */
                             {
                                 prvYieldForTask( pxTCB );
 
@@ -9007,6 +9419,12 @@ void vTaskResetState( void )
     xNextTaskUnblockTime = ( TickType_t ) 0U;
 
     uxSchedulerSuspended = ( UBaseType_t ) 0U;
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        {
+            xSchedulerSuspendedFromCore = -1;
+        }
+    #endif
 
     #if ( configGENERATE_RUN_TIME_STATS == 1 )
         {
