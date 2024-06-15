@@ -3804,7 +3804,226 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         }
     }
 
-#endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+    static void prvTaskDataGroupCheckForRunStateChange( portSPINLOCK_TYPE * pxTaskSpinlock,
+                                                        portSPINLOCK_TYPE * pxISRSpinlock )
+    {
+        const TCB_t * pxThisTCB;
+        BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+        /* This must only be called from within a task. */
+        portASSERT_IF_IN_ISR();
+
+        /* This function is always called with interrupts disabled
+         * so this is safe. */
+        pxThisTCB = pxCurrentTCBs[ xCoreID ];
+
+        while( pxThisTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD )
+        {
+            UBaseType_t uxPrevCriticalNesting;
+
+            /* The calling task has just entered a critical section and has been
+             * requested to yield. Release the locks, yield, and take the locks
+             * again. Then check the run state again, as it can change while the
+             * locks are taken. */
+            uxPrevCriticalNesting = portGET_CRITICAL_NESTING_COUNT( xCoreID );
+
+            /* Data group lock. */
+            if( uxPrevCriticalNesting > 0U )
+            {
+                portSET_CRITICAL_NESTING_COUNT( xCoreID, 0U );
+                portRELEASE_SPINLOCK( xCoreID, pxISRSpinlock );
+            }
+            else
+            {
+                /* The caller has entered the critical section of the data group,
+                 * so the nesting count is above zero. */
+                mtCOVERAGE_TEST_MARKER();
+            }
+
+            portENABLE_INTERRUPTS();
+
+            portRELEASE_SPINLOCK( xCoreID, pxTaskSpinlock );
+
+            portMEMORY_BARRIER();
+
+            xTaskPreemptionEnableWithYieldStatus( NULL );
+
+            /* Enabling interrupts lets this core service a pending yield interrupt,
+             * and enabling preemption yields for a yield pended for this core. After
+             * the yield, the task needs to re-evaluate its run state within this
+             * loop, as other cores may have requested this task to yield,
+             * potentially altering its run state. */
+
+            vTaskPreemptionDisable( NULL );
+
+            xCoreID = ( BaseType_t ) portGET_CORE_ID();
+            portGET_SPINLOCK( xCoreID, pxTaskSpinlock );
+            /* Disable interrupts */
+            portDISABLE_INTERRUPTS();
+            /* Take the ISR spinlock next */
+            portGET_SPINLOCK( xCoreID, pxISRSpinlock );
+            /* Increment the critical nesting count */
+            portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+        }
+    }
+
+    void vTaskDataGroupEnterCritical( portSPINLOCK_TYPE * pxTaskSpinlock,
+                                      portSPINLOCK_TYPE * pxISRSpinlock )
+    {
+        traceENTER_vTaskDataGroupEnterCritical( pxTaskSpinlock, pxISRSpinlock );
+
+        /* Disable preemption to avoid task state changes during the critical section. */
+        vTaskPreemptionDisable( NULL );
+        {
+            const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+            /* Task spinlock is always taken first */
+            portGET_SPINLOCK( xCoreID, pxTaskSpinlock );
+            /* Disable interrupts */
+            portDISABLE_INTERRUPTS();
+            /* Take the ISR spinlock next */
+            portGET_SPINLOCK( xCoreID, pxISRSpinlock );
+            /* Increment the critical nesting count */
+            portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+            if( xSchedulerRunning == pdTRUE )
+            {
+                if( ( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 1U ) &&
+                    ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 1U ) )
+                {
+                    prvTaskDataGroupCheckForRunStateChange( pxTaskSpinlock, pxISRSpinlock );
+                }
+            }
+        }
+
+        traceRETURN_vTaskDataGroupEnterCritical();
+    }
+
+    UBaseType_t uxTaskDataGroupEnterCriticalFromISR( portSPINLOCK_TYPE * pxISRSpinlock )
+    {
+        UBaseType_t uxSavedInterruptStatus;
+        BaseType_t xCoreID;
+
+        traceENTER_uxTaskDataGroupEnterCriticalFromISR( pxISRSpinlock );
+
+        uxSavedInterruptStatus = portSET_INTERRUPT_MASK_FROM_ISR();
+        xCoreID = ( BaseType_t ) portGET_CORE_ID();
+        portGET_SPINLOCK( xCoreID, pxISRSpinlock );
+        portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+        traceRETURN_uxTaskDataGroupEnterCriticalFromISR( uxSavedInterruptStatus );
+
+        return uxSavedInterruptStatus;
+    }
+
+    void vTaskDataGroupExitCritical( portSPINLOCK_TYPE * pxTaskSpinlock,
+                                     portSPINLOCK_TYPE * pxISRSpinlock )
+    {
+        const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+        traceENTER_vTaskDataGroupExitCritical( pxTaskSpinlock, pxISRSpinlock );
+
+        configASSERT( portGET_CRITICAL_NESTING_COUNT( xCoreID ) > 0U );
+        portRELEASE_SPINLOCK( xCoreID, pxISRSpinlock );
+        portRELEASE_SPINLOCK( xCoreID, pxTaskSpinlock );
+        portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+        /* As with the kernel critical sections, interrupts stay masked until the
+         * scheduler starts. */
+        if( ( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U ) && ( xSchedulerRunning != pdFALSE ) )
+        {
+            portENABLE_INTERRUPTS();
+        }
+        else
+        {
+            mtCOVERAGE_TEST_MARKER();
+        }
+
+        ( void ) xTaskPreemptionEnableWithYieldStatus( NULL );
+
+        traceRETURN_vTaskDataGroupExitCritical();
+    }
+
+    void vTaskDataGroupExitCriticalFromISR( UBaseType_t uxSavedInterruptStatus,
+                                            portSPINLOCK_TYPE * pxISRSpinlock )
+    {
+        const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+        traceENTER_vTaskDataGroupExitCriticalFromISR( uxSavedInterruptStatus, pxISRSpinlock );
+
+        configASSERT( portGET_CRITICAL_NESTING_COUNT( xCoreID ) > 0U );
+        portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+        portRELEASE_SPINLOCK( xCoreID, pxISRSpinlock );
+
+        if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+        {
+            portCLEAR_INTERRUPT_MASK_FROM_ISR( uxSavedInterruptStatus );
+        }
+        else
+        {
+            mtCOVERAGE_TEST_MARKER();
+        }
+
+        traceRETURN_vTaskDataGroupExitCriticalFromISR();
+    }
+
+    void vTaskDataGroupLock( portSPINLOCK_TYPE * pxTaskSpinlock )
+    {
+        BaseType_t xCoreID;
+
+        traceENTER_vTaskDataGroupLock( pxTaskSpinlock );
+
+        /* This must only be called from within a task. */
+        portASSERT_IF_IN_ISR();
+
+        /* Disable preemption while holding the task spinlock. Disabling
+         * preemption services a yield requested before this point. */
+        vTaskPreemptionDisable( NULL );
+
+        xCoreID = ( BaseType_t ) portGET_CORE_ID();
+        portGET_SPINLOCK( xCoreID, pxTaskSpinlock );
+
+        /* Interrupts stay enabled while the spinlock is taken, and a yield
+         * requested of a task with preemption disabled is only marked, so it
+         * would otherwise be serviced when the data group is unlocked. Service it
+         * before the data group is accessed instead, as vTaskSuspendAll() does.
+         * Only the outermost lock taken outside a critical section can yield. */
+        if( ( xSchedulerRunning != pdFALSE ) &&
+            ( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U ) &&
+            ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 1U ) )
+        {
+            while( pxCurrentTCBs[ xCoreID ]->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD )
+            {
+                /* Release the spinlock and enable preemption so that the yield
+                 * is taken, then lock the data group again. */
+                portRELEASE_SPINLOCK( xCoreID, pxTaskSpinlock );
+                ( void ) xTaskPreemptionEnableWithYieldStatus( NULL );
+
+                vTaskPreemptionDisable( NULL );
+
+                xCoreID = ( BaseType_t ) portGET_CORE_ID();
+                portGET_SPINLOCK( xCoreID, pxTaskSpinlock );
+            }
+        }
+
+        traceRETURN_vTaskDataGroupLock();
+    }
+
+    BaseType_t xTaskDataGroupUnlock( portSPINLOCK_TYPE * pxTaskSpinlock )
+    {
+        BaseType_t xReturn;
+
+        traceENTER_xTaskDataGroupUnlock( pxTaskSpinlock );
+
+        /* Release the task spinlock and re-enable preemption, returning whether
+         * re-enabling preemption requires the caller to yield. */
+        portRELEASE_SPINLOCK( portGET_CORE_ID(), pxTaskSpinlock );
+        xReturn = xTaskPreemptionEnableWithYieldStatus( NULL );
+
+        traceRETURN_xTaskDataGroupUnlock( xReturn );
+
+        return xReturn;
+    }
+#endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
 /*-----------------------------------------------------------*/
 
 #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )

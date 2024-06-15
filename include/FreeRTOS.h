@@ -1930,6 +1930,54 @@
     #define traceRETURN_xTaskPreemptionEnableWithYieldStatus( xReturn )
 #endif
 
+#ifndef traceENTER_vTaskDataGroupEnterCritical
+    #define traceENTER_vTaskDataGroupEnterCritical( pxTaskSpinlock, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupEnterCritical
+    #define traceRETURN_vTaskDataGroupEnterCritical()
+#endif
+
+#ifndef traceENTER_vTaskDataGroupExitCritical
+    #define traceENTER_vTaskDataGroupExitCritical( pxTaskSpinlock, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupExitCritical
+    #define traceRETURN_vTaskDataGroupExitCritical()
+#endif
+
+#ifndef traceENTER_uxTaskDataGroupEnterCriticalFromISR
+    #define traceENTER_uxTaskDataGroupEnterCriticalFromISR( pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_uxTaskDataGroupEnterCriticalFromISR
+    #define traceRETURN_uxTaskDataGroupEnterCriticalFromISR( uxSavedInterruptStatus )
+#endif
+
+#ifndef traceENTER_vTaskDataGroupExitCriticalFromISR
+    #define traceENTER_vTaskDataGroupExitCriticalFromISR( uxSavedInterruptStatus, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupExitCriticalFromISR
+    #define traceRETURN_vTaskDataGroupExitCriticalFromISR()
+#endif
+
+#ifndef traceENTER_vTaskDataGroupLock
+    #define traceENTER_vTaskDataGroupLock( pxTaskSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupLock
+    #define traceRETURN_vTaskDataGroupLock()
+#endif
+
+#ifndef traceENTER_xTaskDataGroupUnlock
+    #define traceENTER_xTaskDataGroupUnlock( pxTaskSpinlock )
+#endif
+
+#ifndef traceRETURN_xTaskDataGroupUnlock
+    #define traceRETURN_xTaskDataGroupUnlock( xReturn )
+#endif
+
 #ifndef traceENTER_vTaskSuspend
     #define traceENTER_vTaskSuspend( xTaskToSuspend )
 #endif

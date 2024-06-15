@@ -1724,6 +1724,38 @@ void vTaskEndScheduler( void ) PRIVILEGED_FUNCTION;
  * xTaskDelayUntil(), xQueueSend(), etc.) must not be called while the scheduler
  * is suspended.
  *
+ * With granular locks (portUSING_GRANULAR_LOCKS set to 1 and more than one
+ * core), a suspended scheduler holds the task lock of the kernel.  A task that
+ * takes a lock while the scheduler is suspended, where other code holds that
+ * lock while it calls into the kernel, takes the two locks in the reverse
+ * order.  This can deadlock with a task on another core that holds the lock and
+ * waits for the task lock of the kernel.
+ *
+ * The data group locks are such locks.  Queue, semaphore, mutex, queue set,
+ * event group, stream buffer, message buffer and software timer API functions
+ * take the task lock of their object, and on their blocking and mutex paths
+ * they take the task lock of the kernel while still holding it.  A call to
+ * these functions while the scheduler is suspended takes the locks in the
+ * reverse order, including the calls that do not block.  This is safe when
+ * every task that uses the object calls its functions only while the scheduler
+ * is suspended, because no task then holds the lock of the object while it
+ * waits for the task lock of the kernel.  It is never safe for software timers,
+ * because the timer task takes the timer queue lock without a suspension.  Nor
+ * is it safe for an event group whose bits are set or cleared from an
+ * interrupt, because the timer task does that work without a suspension.  The
+ * same applies to a lock of application code that is held across a call into
+ * the kernel.
+ *
+ * The same applies to the code that the kernel calls while it has suspended the
+ * scheduler.  This includes the callback of uxTaskCallForEachTask(), the
+ * configPRE_SUPPRESS_TICKS_AND_SLEEP_PROCESSING() and
+ * portSUPPRESS_TICKS_AND_SLEEP() hooks, and the traceMALLOC() and traceFREE()
+ * macros of the heap implementations.
+ *
+ * The FromISR functions take only interrupt locks, so an interrupt never takes
+ * a task lock in the reverse order.  xEventGroupSetBitsFromISR() and
+ * xEventGroupClearBitsFromISR() pass their work to the timer task, as above.
+ *
  * Example usage:
  * @code{c}
  * void vTask1( void * pvParameters )
@@ -1771,6 +1803,9 @@ void vTaskSuspendAll( void ) PRIVILEGED_FUNCTION;
  *
  * xTaskResumeAll() only resumes the scheduler.  It does not unsuspend tasks
  * that were previously suspended by a call to vTaskSuspend().
+ *
+ * See vTaskSuspendAll() for the API functions that must not be called between
+ * vTaskSuspendAll() and xTaskResumeAll() when granular locks are used.
  *
  * @return If resuming the scheduler caused a context switch then pdTRUE is
  *         returned, otherwise pdFALSE is returned.
@@ -2321,7 +2356,8 @@ char * pcTaskGetName( TaskHandle_t xTaskToQuery ) PRIVILEGED_FUNCTION;
  * NOTE: This function is intended for debugging use only as it suspends
  * the scheduler for an extended period. The callback runs while the
  * scheduler is suspended, so it must return quickly and must not perform
- * blocking operations.
+ * blocking operations.  With granular locks it must also follow the rules of
+ * vTaskSuspendAll() for the API functions it calls.
  *
  * NOTE: This API is privileged-only (it invokes a user callback from
  * privileged context).
@@ -3640,6 +3676,137 @@ void vTaskResetState( void ) PRIVILEGED_FUNCTION;
 /*-----------------------------------------------------------
 * SCHEDULER INTERNALS AVAILABLE FOR PORTING PURPOSES
 *----------------------------------------------------------*/
+
+/**
+ * task. h
+ *
+ * Macro to enter a data group critical section.
+ *
+ * \defgroup taskDATA_GROUP_ENTER_CRITICAL taskDATA_GROUP_ENTER_CRITICAL
+ * \ingroup GranularLocks
+ */
+#if ( portUSING_GRANULAR_LOCKS == 1 )
+
+/* This is a function because entering a data group critical section includes the
+ * check for a run state change. */
+    void vTaskDataGroupEnterCritical( portSPINLOCK_TYPE * pxTaskSpinlock,
+                                      portSPINLOCK_TYPE * pxISRSpinlock ) PRIVILEGED_FUNCTION;
+    #define taskDATA_GROUP_ENTER_CRITICAL    vTaskDataGroupEnterCritical
+#endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+/**
+ * task. h
+ *
+ * Macro to enter a data group critical section from an interrupt.
+ *
+ * \defgroup taskDATA_GROUP_ENTER_CRITICAL_FROM_ISR taskDATA_GROUP_ENTER_CRITICAL_FROM_ISR
+ * \ingroup GranularLocks
+ */
+#if ( portUSING_GRANULAR_LOCKS == 1 )
+    UBaseType_t uxTaskDataGroupEnterCriticalFromISR( portSPINLOCK_TYPE * pxISRSpinlock ) PRIVILEGED_FUNCTION;
+    #define taskDATA_GROUP_ENTER_CRITICAL_FROM_ISR( pxISRSpinlock, puxSavedInterruptStatus )                                 \
+        do {                                                                                                                 \
+            *( puxSavedInterruptStatus ) = uxTaskDataGroupEnterCriticalFromISR( ( portSPINLOCK_TYPE * ) ( pxISRSpinlock ) ); \
+        } while( 0 )
+#endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+/**
+ * task. h
+ *
+ * Macro to exit a data group critical section.
+ *
+ * \defgroup taskDATA_GROUP_EXIT_CRITICAL taskDATA_GROUP_EXIT_CRITICAL
+ * \ingroup GranularLocks
+ */
+#if ( portUSING_GRANULAR_LOCKS == 1 )
+    void vTaskDataGroupExitCritical( portSPINLOCK_TYPE * pxTaskSpinlock,
+                                     portSPINLOCK_TYPE * pxISRSpinlock ) PRIVILEGED_FUNCTION;
+    #define taskDATA_GROUP_EXIT_CRITICAL( pxTaskSpinlock, pxISRSpinlock ) \
+        vTaskDataGroupExitCritical( ( portSPINLOCK_TYPE * ) ( pxTaskSpinlock ), ( portSPINLOCK_TYPE * ) ( pxISRSpinlock ) )
+#endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+/**
+ * task. h
+ *
+ * Macro to exit a data group critical section from an interrupt.
+ *
+ * \defgroup taskDATA_GROUP_EXIT_CRITICAL_FROM_ISR taskDATA_GROUP_EXIT_CRITICAL_FROM_ISR
+ * \ingroup GranularLocks
+ */
+#if ( portUSING_GRANULAR_LOCKS == 1 )
+    void vTaskDataGroupExitCriticalFromISR( UBaseType_t uxSavedInterruptStatus,
+                                            portSPINLOCK_TYPE * pxISRSpinlock ) PRIVILEGED_FUNCTION;
+    #define taskDATA_GROUP_EXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, pxISRSpinlock ) \
+        vTaskDataGroupExitCriticalFromISR( ( uxSavedInterruptStatus ), ( portSPINLOCK_TYPE * ) ( pxISRSpinlock ) )
+#endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+/**
+ * task. h
+ *
+ * Macros to lock a data group (task-level lock only).
+ *
+ * \defgroup taskDATA_GROUP_LOCK taskDATA_GROUP_LOCK
+ * \ingroup GranularLocks
+ */
+#if ( portUSING_GRANULAR_LOCKS == 1 )
+
+/* Using a function implementation since locking the data group needs to check
+ * for run state change after the task spinlock is taken. */
+    void vTaskDataGroupLock( portSPINLOCK_TYPE * pxTaskSpinlock ) PRIVILEGED_FUNCTION;
+    #define taskDATA_GROUP_LOCK( pxTaskSpinlock )    vTaskDataGroupLock( ( portSPINLOCK_TYPE * ) ( pxTaskSpinlock ) )
+#endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+/**
+ * task. h
+ *
+ * Macros to unlock a data group (task-level lock only).
+ *
+ * \defgroup taskDATA_GROUP_UNLOCK taskDATA_GROUP_UNLOCK
+ * \ingroup GranularLocks
+ */
+#if ( portUSING_GRANULAR_LOCKS == 1 )
+
+/* Release the task spinlock and re-enable preemption.
+ * Returns the yield status reported by xTaskPreemptionEnableWithYieldStatus(). */
+    BaseType_t xTaskDataGroupUnlock( portSPINLOCK_TYPE * pxTaskSpinlock ) PRIVILEGED_FUNCTION;
+    #define taskDATA_GROUP_UNLOCK    xTaskDataGroupUnlock
+#endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+/**
+ * task. h
+ *
+ * Macros to temporarily promote a held data group lock to a full data group
+ * critical section, and to demote it back again. A data group that is locked
+ * holds the task spinlock with preemption disabled, which keeps other tasks
+ * out but not interrupts. Promoting additionally masks interrupts and takes
+ * the ISR spinlock, so that data shared with an ISR can be updated. The
+ * critical nesting count records whether interrupts were already masked on
+ * entry, so no interrupt state has to be saved by the caller.
+ *
+ * \defgroup taskDATA_GROUP_PROMOTE_LOCK_TO_CRITICAL taskDATA_GROUP_PROMOTE_LOCK_TO_CRITICAL
+ * \ingroup GranularLocks
+ */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+    #define taskDATA_GROUP_PROMOTE_LOCK_TO_CRITICAL( pxISRSpinlock )            \
+        do {                                                                        \
+            const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();            \
+            portDISABLE_INTERRUPTS();                                               \
+            portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID );                        \
+            portGET_SPINLOCK( xCoreID, ( portSPINLOCK_TYPE * ) ( pxISRSpinlock ) ); \
+        } while( 0 )
+
+    #define taskDATA_GROUP_DEMOTE_CRITICAL_TO_LOCK( pxISRSpinlock )                 \
+        do {                                                                            \
+            const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();                \
+            portRELEASE_SPINLOCK( xCoreID, ( portSPINLOCK_TYPE * ) ( pxISRSpinlock ) ); \
+            portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );                            \
+            if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )                       \
+            {                                                                           \
+                portENABLE_INTERRUPTS();                                                \
+            }                                                                           \
+        } while( 0 )
+#endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
 
 #if ( configNUMBER_OF_CORES == 1 )
     #define taskYIELD_WITHIN_API()    portYIELD_WITHIN_API()
