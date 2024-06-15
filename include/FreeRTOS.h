@@ -369,6 +369,10 @@
     #define portCRITICAL_NESTING_IN_TCB    0
 #endif
 
+#ifndef portUSING_GRANULAR_LOCKS
+    #define portUSING_GRANULAR_LOCKS    0
+#endif
+
 #ifndef configMAX_TASK_NAME_LEN
     #define configMAX_TASK_NAME_LEN    16
 #endif
@@ -496,6 +500,22 @@
 
 #endif /* portGET_ISR_LOCK */
 
+#ifndef portRELEASE_SPINLOCK
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portRELEASE_SPINLOCK is required for SMP with granular locking feature enabled
+    #endif
+
+#endif
+
+#ifndef portGET_SPINLOCK
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portGET_SPINLOCK is required for SMP with granular locking feature enabled
+    #endif
+
+#endif
+
 #ifndef portENTER_CRITICAL_FROM_ISR
 
     #if ( configNUMBER_OF_CORES > 1 )
@@ -508,6 +528,34 @@
 
     #if ( configNUMBER_OF_CORES > 1 )
         #error portEXIT_CRITICAL_FROM_ISR is required in SMP
+    #endif
+
+#endif
+
+#ifndef portSPINLOCK_TYPE
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portSPINLOCK_TYPE is required for SMP with granular locking feature enabled
+    #endif
+
+/* Tools that read task.h without the preprocessor, such as CMock, see the data
+ * group locking prototypes in every build, so the type must always exist. */
+    #define portSPINLOCK_TYPE    BaseType_t
+
+#endif
+
+#ifndef portINIT_SPINLOCK
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portINIT_SPINLOCK is required for SMP with granular locking feature enabled
+    #endif
+
+#endif
+
+#ifndef portINIT_SPINLOCK_STATIC
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portINIT_SPINLOCK_STATIC is required for SMP with granular locking feature enabled
     #endif
 
 #endif
@@ -2898,7 +2946,11 @@
     #error configUSE_MUTEXES must be set to 1 to use recursive mutexes
 #endif
 
-#if ( ( configRUN_MULTIPLE_PRIORITIES == 0 ) && ( configUSE_TASK_PREEMPTION_DISABLE != 0 ) )
+/* A task with preemption disabled keeps running beside a higher priority task
+ * that became ready, which breaks the single priority rule of
+ * configRUN_MULTIPLE_PRIORITIES == 0. Granular locks need preemption disable and
+ * accept that window, so the check applies only without them. */
+#if ( ( configRUN_MULTIPLE_PRIORITIES == 0 ) && ( configUSE_TASK_PREEMPTION_DISABLE != 0 ) && ( portUSING_GRANULAR_LOCKS != 1 ) )
     #error configRUN_MULTIPLE_PRIORITIES must be set to 1 to use task preemption disable
 #endif
 
@@ -2912,6 +2964,23 @@
 
 #if ( ( configNUMBER_OF_CORES == 1 ) && ( configUSE_CORE_AFFINITY != 0 ) )
     #error configUSE_CORE_AFFINITY is not supported in single core FreeRTOS
+#endif
+
+/* Granular locking relies on the per-task preemption disable count to defer
+ * state changes and to decide whether a core can be requested to yield. */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE != 1 ) )
+    #error configUSE_TASK_PREEMPTION_DISABLE must be set to 1 to use granular locks
+#endif
+
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES == 1 ) )
+    #error portUSING_GRANULAR_LOCKS is not supported in single core FreeRTOS
+#endif
+
+/* Kernel files other than tasks.c change the critical nesting count of a data
+ * group critical section. With the count in the task control block, only tasks.c
+ * can change it, so the port keeps the count per core. */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) && ( portCRITICAL_NESTING_IN_TCB == 1 ) )
+    #error portCRITICAL_NESTING_IN_TCB must be set to 0 to use granular locks
 #endif
 
 #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_PORT_OPTIMISED_TASK_SELECTION != 0 ) )
