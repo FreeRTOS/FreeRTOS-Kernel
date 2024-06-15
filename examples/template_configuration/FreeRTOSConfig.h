@@ -558,6 +558,21 @@
  * tskNO_AFFINITY if left undefined. */
 #define configTIMER_SERVICE_TASK_CORE_AFFINITY    tskNO_AFFINITY
 
+/* When using SMP with granular locks, set configCHECK_DATA_GROUP_LOCK_ORDER to
+ * 1 to detect a lock order that can deadlock with the kernel's own order. It
+ * asserts when a core that has suspended the scheduler takes a data group lock,
+ * for example in a queue, semaphore, event group, stream buffer or timer
+ * function called between vTaskSuspendAll() and xTaskResumeAll(), and when the
+ * kernel task lock is taken inside a data group critical section. It asserts on
+ * the order, whether or not a deadlock follows. The first order is safe when
+ * every task that uses the object calls its functions only with the scheduler
+ * suspended. It is never safe for timers, or for an event group whose bits are
+ * set or cleared from an interrupt, because the timer task uses them without a
+ * suspension. Set to 0 to turn off both checks. Requires configASSERT().
+ * Defaults to 1 when configASSERT() is defined and to 0 otherwise. See
+ * vTaskSuspendAll() in task.h. */
+#define configCHECK_DATA_GROUP_LOCK_ORDER         configASSERT_DEFINED
+
 /* When using SMP (i.e. configNUMBER_OF_CORES is greater than one), set
  * configIDLE_AFFINITY to 1 to pin each Idle task to its corresponding
  * core. When set to 1, Idle task N will only run on core N, using an affinity

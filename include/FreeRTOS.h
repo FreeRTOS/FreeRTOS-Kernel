@@ -373,6 +373,10 @@
     #define portUSING_GRANULAR_LOCKS    0
 #endif
 
+#ifndef portDATA_GROUP_CRITICAL_SECTIONS_AS_FUNCTIONS
+    #define portDATA_GROUP_CRITICAL_SECTIONS_AS_FUNCTIONS    0
+#endif
+
 #ifndef configMAX_TASK_NAME_LEN
     #define configMAX_TASK_NAME_LEN    16
 #endif
@@ -409,6 +413,19 @@
  * to 1. The checks requires configASSERT() to be defined. */
     #if ( ( configCHECK_HANDLER_INSTALLATION == 1 ) && ( configASSERT_DEFINED == 0 ) )
         #error You must define configASSERT() when configCHECK_HANDLER_INSTALLATION is 1.
+    #endif
+#endif
+
+/* With granular locks, detects two lock orders that can deadlock with the
+ * kernel's own order: a data group lock taken by a core that has suspended the
+ * scheduler, and the kernel task lock taken inside a data group critical
+ * section. It asserts on the order, whether or not a deadlock follows. Set to 0
+ * to turn off both checks. */
+#ifndef configCHECK_DATA_GROUP_LOCK_ORDER
+    #define configCHECK_DATA_GROUP_LOCK_ORDER    configASSERT_DEFINED
+#else
+    #if ( ( configCHECK_DATA_GROUP_LOCK_ORDER == 1 ) && ( configASSERT_DEFINED == 0 ) )
+        #error You must define configASSERT() when configCHECK_DATA_GROUP_LOCK_ORDER is 1.
     #endif
 #endif
 
@@ -1546,6 +1563,14 @@
     #define traceRETURN_vQueueWaitForMessageRestricted()
 #endif
 
+#ifndef traceENTER_vQueueWaitForMessageRestrictedFromTime
+    #define traceENTER_vQueueWaitForMessageRestrictedFromTime( xQueue, xTimeNow, xTicksToWait, xWaitIndefinitely )
+#endif
+
+#ifndef traceRETURN_vQueueWaitForMessageRestrictedFromTime
+    #define traceRETURN_vQueueWaitForMessageRestrictedFromTime()
+#endif
+
 #ifndef traceENTER_xQueueCreateSet
     #define traceENTER_xQueueCreateSet( uxEventQueueLength )
 #endif
@@ -1946,6 +1971,30 @@
     #define traceRETURN_vTaskDataGroupEnterCritical()
 #endif
 
+#ifndef traceENTER_vTaskDataGroupExitCritical
+    #define traceENTER_vTaskDataGroupExitCritical( pxTaskSpinlock, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupExitCritical
+    #define traceRETURN_vTaskDataGroupExitCritical()
+#endif
+
+#ifndef traceENTER_uxTaskDataGroupEnterCriticalFromISR
+    #define traceENTER_uxTaskDataGroupEnterCriticalFromISR( pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_uxTaskDataGroupEnterCriticalFromISR
+    #define traceRETURN_uxTaskDataGroupEnterCriticalFromISR( uxSavedInterruptStatus )
+#endif
+
+#ifndef traceENTER_vTaskDataGroupExitCriticalFromISR
+    #define traceENTER_vTaskDataGroupExitCriticalFromISR( uxSavedInterruptStatus, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupExitCriticalFromISR
+    #define traceRETURN_vTaskDataGroupExitCriticalFromISR()
+#endif
+
 #ifndef traceENTER_vTaskDataGroupLock
     #define traceENTER_vTaskDataGroupLock( pxTaskSpinlock )
 #endif
@@ -1954,20 +2003,12 @@
     #define traceRETURN_vTaskDataGroupLock()
 #endif
 
-#ifndef traceENTER_taskDataGroupUnlock
-    #define traceENTER_taskDataGroupUnlock( pxTaskSpinlock )
+#ifndef traceENTER_xTaskDataGroupUnlock
+    #define traceENTER_xTaskDataGroupUnlock( pxTaskSpinlock )
 #endif
 
-#ifndef traceRETURN_taskDataGroupUnlock
-    #define traceRETURN_taskDataGroupUnlock( xReturn )
-#endif
-
-#ifndef traceENTER_xTaskUnlockCanYield
-    #define traceENTER_xTaskUnlockCanYield()
-#endif
-
-#ifndef traceRETURN_xTaskUnlockCanYield
-    #define traceRETURN_xTaskUnlockCanYield( xReturn )
+#ifndef traceRETURN_xTaskDataGroupUnlock
+    #define traceRETURN_xTaskDataGroupUnlock( xReturn )
 #endif
 
 #ifndef traceENTER_vTaskSuspend
@@ -2198,6 +2239,14 @@
     #define traceRETURN_vTaskPlaceOnEventListRestricted()
 #endif
 
+#ifndef traceENTER_xTaskPlaceOnEventListRestrictedFromTime
+    #define traceENTER_xTaskPlaceOnEventListRestrictedFromTime( pxEventList, xTimeNow, xTicksToWait, xWaitIndefinitely )
+#endif
+
+#ifndef traceRETURN_xTaskPlaceOnEventListRestrictedFromTime
+    #define traceRETURN_xTaskPlaceOnEventListRestrictedFromTime( xReturn )
+#endif
+
 #ifndef traceENTER_xTaskRemoveFromEventList
     #define traceENTER_xTaskRemoveFromEventList( pxEventList )
 #endif
@@ -2236,6 +2285,14 @@
 
 #ifndef traceRETURN_vTaskInternalSetTimeOutState
     #define traceRETURN_vTaskInternalSetTimeOutState()
+#endif
+
+#ifndef traceENTER_xTaskInternalNotifyStateClear
+    #define traceENTER_xTaskInternalNotifyStateClear( uxIndexToClear )
+#endif
+
+#ifndef traceRETURN_xTaskInternalNotifyStateClear
+    #define traceRETURN_xTaskInternalNotifyStateClear( xReturn )
 #endif
 
 #ifndef traceENTER_xTaskCheckForTimeOut
@@ -3417,6 +3474,10 @@ typedef struct xSTATIC_QUEUE
         UBaseType_t uxDummy8;
         uint8_t ucDummy9;
     #endif
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        portSPINLOCK_TYPE xDummySpinlock[ 2 ];
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 } StaticQueue_t;
 typedef StaticQueue_t StaticSemaphore_t;
 
@@ -3446,6 +3507,10 @@ typedef struct xSTATIC_EVENT_GROUP
     #if ( ( configSUPPORT_STATIC_ALLOCATION == 1 ) && ( configSUPPORT_DYNAMIC_ALLOCATION == 1 ) )
         uint8_t ucDummy4;
     #endif
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        portSPINLOCK_TYPE xDummySpinlock[ 2 ];
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 } StaticEventGroup_t;
 
 /*
@@ -3501,6 +3566,9 @@ typedef struct xSTATIC_STREAM_BUFFER
         void * pvDummy5[ 2 ];
     #endif
     UBaseType_t uxDummy6;
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        portSPINLOCK_TYPE xDummySpinlock[ 2 ];
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 } StaticStreamBuffer_t;
 
 /* Message buffers are built on stream buffers. */
