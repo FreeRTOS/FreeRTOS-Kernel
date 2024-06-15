@@ -10514,6 +10514,10 @@ TickType_t uxTaskResetEventItemValue( void )
         TCB_t * pxTCB;
         BaseType_t xReturn;
 
+        #if ( portUSING_GRANULAR_LOCKS == 1 )
+            UBaseType_t uxSavedInterruptStatus;
+        #endif
+
         traceENTER_xTaskGenericNotifyStateClear( xTask, uxIndexToClear );
 
         configASSERT( uxIndexToClear < configTASK_NOTIFICATION_ARRAY_ENTRIES );
@@ -10523,7 +10527,15 @@ TickType_t uxTaskResetEventItemValue( void )
         pxTCB = prvGetTCBFromHandle( xTask );
         configASSERT( pxTCB != NULL );
 
-        kernelENTER_CRITICAL();
+        /* With granular locks every writer of ucNotifyState holds the kernel ISR
+         * lock, so that lock is enough. The kernel task lock is not taken, because
+         * a stream buffer calls this function with its ISR lock held. */
+        #if ( portUSING_GRANULAR_LOCKS == 1 )
+            uxSavedInterruptStatus = portSET_INTERRUPT_MASK();
+            kernelGET_ISR_LOCK( ( BaseType_t ) portGET_CORE_ID() );
+        #else
+            kernelENTER_CRITICAL();
+        #endif
         {
             if( pxTCB->ucNotifyState[ uxIndexToClear ] == taskNOTIFICATION_RECEIVED )
             {
@@ -10535,7 +10547,12 @@ TickType_t uxTaskResetEventItemValue( void )
                 xReturn = pdFAIL;
             }
         }
-        kernelEXIT_CRITICAL();
+        #if ( portUSING_GRANULAR_LOCKS == 1 )
+            kernelRELEASE_ISR_LOCK( ( BaseType_t ) portGET_CORE_ID() );
+            portCLEAR_INTERRUPT_MASK( uxSavedInterruptStatus );
+        #else
+            kernelEXIT_CRITICAL();
+        #endif
 
         traceRETURN_xTaskGenericNotifyStateClear( xReturn );
 
