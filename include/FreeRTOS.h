@@ -1930,6 +1930,46 @@
     #define traceRETURN_vTaskPreemptionEnable()
 #endif
 
+#ifndef traceENTER_xTaskPreemptionEnableWithYieldStatus
+    #define traceENTER_xTaskPreemptionEnableWithYieldStatus( xTask )
+#endif
+
+#ifndef traceRETURN_xTaskPreemptionEnableWithYieldStatus
+    #define traceRETURN_xTaskPreemptionEnableWithYieldStatus( xReturn )
+#endif
+
+#ifndef traceENTER_vTaskDataGroupEnterCritical
+    #define traceENTER_vTaskDataGroupEnterCritical( pxTaskSpinlock, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupEnterCritical
+    #define traceRETURN_vTaskDataGroupEnterCritical()
+#endif
+
+#ifndef traceENTER_vTaskDataGroupLock
+    #define traceENTER_vTaskDataGroupLock( pxTaskSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupLock
+    #define traceRETURN_vTaskDataGroupLock()
+#endif
+
+#ifndef traceENTER_taskDataGroupUnlock
+    #define traceENTER_taskDataGroupUnlock( pxTaskSpinlock )
+#endif
+
+#ifndef traceRETURN_taskDataGroupUnlock
+    #define traceRETURN_taskDataGroupUnlock( xReturn )
+#endif
+
+#ifndef traceENTER_xTaskUnlockCanYield
+    #define traceENTER_xTaskUnlockCanYield()
+#endif
+
+#ifndef traceRETURN_xTaskUnlockCanYield
+    #define traceRETURN_xTaskUnlockCanYield( xReturn )
+#endif
+
 #ifndef traceENTER_vTaskSuspend
     #define traceENTER_vTaskSuspend( xTaskToSuspend )
 #endif
@@ -2162,8 +2202,16 @@
     #define traceENTER_xTaskRemoveFromEventList( pxEventList )
 #endif
 
+#ifndef traceENTER_xTaskRemoveFromEventListFromISR
+    #define traceENTER_xTaskRemoveFromEventListFromISR( pxEventList )
+#endif
+
 #ifndef traceRETURN_xTaskRemoveFromEventList
     #define traceRETURN_xTaskRemoveFromEventList( xReturn )
+#endif
+
+#ifndef traceRETURN_xTaskRemoveFromEventListFromISR
+    #define traceRETURN_xTaskRemoveFromEventListFromISR( xReturn )
 #endif
 
 #ifndef traceENTER_vTaskRemoveFromUnorderedEventList
@@ -2396,6 +2444,14 @@
 
 #ifndef traceRETURN_pvTaskIncrementMutexHeldCount
     #define traceRETURN_pvTaskIncrementMutexHeldCount( pxTCB )
+#endif
+
+#ifndef traceENTER_xTaskDecrementMutexHeldCount
+    #define traceENTER_xTaskDecrementMutexHeldCount( pxMutexHolder )
+#endif
+
+#ifndef traceRETURN_xTaskDecrementMutexHeldCount
+    #define traceRETURN_xTaskDecrementMutexHeldCount( xReturn )
 #endif
 
 #ifndef traceENTER_ulTaskGenericNotifyTake
@@ -2954,7 +3010,11 @@
     #error configUSE_MUTEXES must be set to 1 to use recursive mutexes
 #endif
 
-#if ( ( configRUN_MULTIPLE_PRIORITIES == 0 ) && ( configUSE_TASK_PREEMPTION_DISABLE != 0 ) )
+/* A task with preemption disabled keeps running beside a higher priority task
+ * that became ready, which breaks the single priority rule of
+ * configRUN_MULTIPLE_PRIORITIES == 0. Granular locks need preemption disable and
+ * accept that window, so the check applies only without them. */
+#if ( ( configRUN_MULTIPLE_PRIORITIES == 0 ) && ( configUSE_TASK_PREEMPTION_DISABLE != 0 ) && ( portUSING_GRANULAR_LOCKS != 1 ) )
     #error configRUN_MULTIPLE_PRIORITIES must be set to 1 to use task preemption disable
 #endif
 
@@ -2978,6 +3038,13 @@
 
 #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES == 1 ) )
     #error portUSING_GRANULAR_LOCKS is not supported in single core FreeRTOS
+#endif
+
+/* The data group critical sections expand the critical nesting count macros in
+ * every kernel file. With the count in the task control block, only tasks.c
+ * defines those macros, so the port keeps the count per core. */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) && ( portCRITICAL_NESTING_IN_TCB == 1 ) )
+    #error portCRITICAL_NESTING_IN_TCB must be set to 0 to use granular locks
 #endif
 
 #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_PORT_OPTIMISED_TASK_SELECTION != 0 ) )
@@ -3264,8 +3331,11 @@ typedef struct xSTATIC_TCB
     #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
         UBaseType_t xDummy25;
     #endif
-    #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+    #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
         BaseType_t xDummy26;
+    #endif
+    #if ( portUSING_GRANULAR_LOCKS == 1 )
+        portSPINLOCK_TYPE xDummy27;
     #endif
     #if ( ( portSTACK_GROWTH > 0 ) || ( configRECORD_STACK_HIGH_ADDRESS == 1 ) )
         void * pxDummy8;
