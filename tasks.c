@@ -137,11 +137,23 @@
 /*
  * Macros used by vListTask to indicate which state a task is in.
  */
-#define tskRUNNING_CHAR      ( 'X' )
-#define tskBLOCKED_CHAR      ( 'B' )
-#define tskREADY_CHAR        ( 'R' )
-#define tskDELETED_CHAR      ( 'D' )
-#define tskSUSPENDED_CHAR    ( 'S' )
+#define tskRUNNING_CHAR           ( 'X' )
+#define tskBLOCKED_CHAR           ( 'B' )
+#define tskREADY_CHAR             ( 'R' )
+#define tskDELETED_CHAR           ( 'D' )
+#define tskSUSPENDED_CHAR         ( 'S' )
+
+/* Bits used to record a deferred state change of a task. */
+#define tskDEFERRED_DELETION      ( UBaseType_t ) ( 1U << 0U )
+#define tskDEFERRED_SUSPENSION    ( UBaseType_t ) ( 1U << 1U )
+
+/* State changes are only deferred with granular locks. Without them a task never
+ * has a deferred state change. */
+#if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+    #define taskDEFERRED_STATE_CHANGE( pxTCB )    ( ( pxTCB )->uxDeferredStateChange )
+#else
+    #define taskDEFERRED_STATE_CHANGE( pxTCB )    ( ( UBaseType_t ) 0U )
+#endif
 
 /*
  * Some kernel aware debuggers require the data the debugger needs access to be
@@ -349,23 +361,96 @@
 /* Yields the given core. This must be called from a critical section and xCoreID
  * must be valid. This macro is not required in single core since there is only
  * one core to yield. */
-    #define prvYieldCore( xCoreID )                                                          \
-        do {                                                                                     \
-            if( ( xCoreID ) == ( BaseType_t ) portGET_CORE_ID() )                                \
-            {                                                                                    \
-                /* Pending a yield for this core since it is in the critical section. */         \
-                xYieldPendings[ ( xCoreID ) ] = pdTRUE;                                          \
-            }                                                                                    \
-            else                                                                                 \
-            {                                                                                    \
-                /* Request other core to yield if it is not requested before. */                 \
-                if( pxCurrentTCBs[ ( xCoreID ) ]->xTaskRunState != taskTASK_SCHEDULED_TO_YIELD ) \
-                {                                                                                \
-                    portYIELD_CORE( xCoreID );                                                   \
-                    pxCurrentTCBs[ ( xCoreID ) ]->xTaskRunState = taskTASK_SCHEDULED_TO_YIELD;   \
-                }                                                                                \
-            }                                                                                    \
-        } while( 0 )
+    #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+
+/* xYieldPending indicates that a yield was requested but could not be
+ * processed immediately.
+ *
+ * This occurs in situations such as:
+ * 1. Task preemption is disabled.
+ * 2. A task requests itself to yield while inside a critical section.
+ *
+ * In these cases, xYieldPendings is set to pdTRUE to indicate that the
+ * yield request should be serviced after exiting the critical section.
+ *
+ * With granular locking, the task disables preemption first before acquiring
+ * data group locks. A task that is marked taskTASK_SCHEDULED_TO_YIELD releases
+ * the locks and yields before it accesses the data, unless its preemption was
+ * already disabled or it was already in a critical section. A yield that is only
+ * pended, as prvYieldForTask() does for a task with preemption disabled, is
+ * taken when the task enables preemption.
+ *
+ * Key distinction:
+ * - xYieldPendings: the yield is taken when the critical section is left.
+ * - taskTASK_SCHEDULED_TO_YIELD: the yield is taken when a critical section is
+ *   entered, before the data is accessed. */
+        #define prvYieldCore( xCoreID )                                                           \
+            do {                                                                                              \
+                const BaseType_t xCoreToYield = ( xCoreID );                                                  \
+                BaseType_t xCurrentCoreID = portGET_CORE_ID();                                                \
+                if( ( xCoreID ) == xCurrentCoreID )                                                           \
+                {                                                                                             \
+                    /* Pending a yield for this core since it is in the critical section. */                  \
+                    xYieldPendings[ xCoreToYield ] = pdTRUE;                                                  \
+                    /* Do not force the suspension holder core to yield; only pend it. */                     \
+                    if( xCoreToYield != xSchedulerSuspendedFromCore )                                         \
+                    {                                                                                         \
+                        pxCurrentTCBs[ xCoreToYield ]->xTaskRunState = taskTASK_SCHEDULED_TO_YIELD;           \
+                    }                                                                                         \
+                }                                                                                             \
+                else                                                                                          \
+                {                                                                                             \
+                    portGET_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xCoreToYield ]->xTCBSpinlock ) );     \
+                    {                                                                                         \
+                        if( xCoreToYield == xSchedulerSuspendedFromCore )                                     \
+                        {                                                                                     \
+                            /* Suspension holder: pend the yield only, never SCHEDULED_TO_YIELD. */           \
+                            xYieldPendings[ xCoreToYield ] = pdTRUE;                                          \
+                        }                                                                                     \
+                        else if( pxCurrentTCBs[ xCoreToYield ]->uxPreemptionDisable == 0U )                   \
+                        {                                                                                     \
+                            /* Request other core to yield if it is not requested before. */                  \
+                            if( pxCurrentTCBs[ xCoreToYield ]->xTaskRunState != taskTASK_SCHEDULED_TO_YIELD ) \
+                            {                                                                                 \
+                                portYIELD_CORE( xCoreToYield );                                               \
+                                pxCurrentTCBs[ xCoreToYield ]->xTaskRunState = taskTASK_SCHEDULED_TO_YIELD;   \
+                            }                                                                                 \
+                            else if( xYieldPendings[ xCoreToYield ] != pdFALSE )                              \
+                            {                                                                                 \
+                                /* Marked without an interrupt, by its own core or while its */               \
+                                /* preemption was disabled. */                                                \
+                                portYIELD_CORE( xCoreToYield );                                               \
+                            }                                                                                 \
+                        }                                                                                     \
+                        else                                                                                  \
+                        {                                                                                     \
+                            xYieldPendings[ xCoreToYield ] = pdTRUE;                                          \
+                            pxCurrentTCBs[ xCoreToYield ]->xTaskRunState = taskTASK_SCHEDULED_TO_YIELD;       \
+                        }                                                                                     \
+                    }                                                                                         \
+                    portRELEASE_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xCoreToYield ]->xTCBSpinlock ) ); \
+                }                                                                                             \
+            } while( 0 )
+
+    #else /* if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+        #define prvYieldCore( xCoreID )                                                      \
+            do {                                                                                     \
+                if( ( xCoreID ) == ( BaseType_t ) portGET_CORE_ID() )                                \
+                {                                                                                    \
+                    /* Pending a yield for this core since it is in the critical section. */         \
+                    xYieldPendings[ ( xCoreID ) ] = pdTRUE;                                          \
+                }                                                                                    \
+                else                                                                                 \
+                {                                                                                    \
+                    /* Request other core to yield if it is not requested before. */                 \
+                    if( pxCurrentTCBs[ ( xCoreID ) ]->xTaskRunState != taskTASK_SCHEDULED_TO_YIELD ) \
+                    {                                                                                \
+                        portYIELD_CORE( xCoreID );                                                   \
+                        pxCurrentTCBs[ ( xCoreID ) ]->xTaskRunState = taskTASK_SCHEDULED_TO_YIELD;   \
+                    }                                                                                \
+                }                                                                                    \
+            } while( 0 )
+    #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
 #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
 /*-----------------------------------------------------------*/
 
@@ -397,6 +482,16 @@
     #define kernelENTER_CRITICAL_FROM_ISR()                           taskENTER_CRITICAL_FROM_ISR()
     #define kernelEXIT_CRITICAL()                                     taskEXIT_CRITICAL()
     #define kernelEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus )    taskEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus )
+#endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+/*
+ * Macros to mark the start and end of a critical code region that only accesses
+ * members of the current task's TCB. Granular locking has a dedicated TCB lock
+ * for this, which is cheaper than taking the whole kernel data group.
+ */
+#if ( portUSING_GRANULAR_LOCKS == 1 )
+    #define kernelTCB_ENTER_CRITICAL()    vTaskTCBEnterCritical()
+    #define kernelTCB_EXIT_CRITICAL()     vTaskTCBExitCritical()
 #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
 
 /*
@@ -444,7 +539,15 @@ typedef struct tskTaskControlBlock       /* The old naming convention is used to
     char pcTaskName[ configMAX_TASK_NAME_LEN ]; /**< Descriptive name given to the task when created.  Facilitates debugging only. */
 
     #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
-        BaseType_t xPreemptionDisable; /**< Used to prevent the task from being preempted. */
+        UBaseType_t uxPreemptionDisable; /**< Used to prevent the task from being preempted. A count with granular locks, otherwise 0 or 1. */
+    #endif
+
+    #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+        UBaseType_t uxDeferredStateChange; /**< Used to indicate if the task's state change is deferred. */
+    #endif
+
+    #if ( portUSING_GRANULAR_LOCKS == 1 )
+        portSPINLOCK_TYPE xTCBSpinlock;
     #endif
 
     #if ( ( portSTACK_GROWTH > 0 ) || ( configRECORD_STACK_HIGH_ADDRESS == 1 ) )
@@ -587,6 +690,107 @@ PRIVILEGED_DATA STATIC volatile UBaseType_t uxSchedulerSuspended = ( UBaseType_t
     PRIVILEGED_DATA STATIC volatile BaseType_t xSchedulerSuspendedFromCore = -1;
 
 #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+
+/* Returns pdTRUE if the task is in the ready list of its priority. A running
+ * task stays in the ready list, and leaves it when it blocks or when another
+ * core suspends or deletes it. Other cores move a task between lists only with
+ * the kernel ISR lock held, so for a task that runs on the calling core the
+ * result is exact under that lock. */
+    #define taskTASK_IS_READY( pxTCB ) \
+        ( listIS_CONTAINED_WITHIN( &( pxReadyTasksLists[ ( pxTCB )->uxPriority ] ), &( ( pxTCB )->xStateListItem ) ) )
+#endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
+#if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+
+/* Set by vTaskYieldWithinAPI() of a running task that has left the ready list,
+ * because it blocked, and cleared when the task is switched out or is ready
+ * again. vTaskSwitchContext() switches a task with preemption disabled out only
+ * for this block. A yield from an interrupt does not set it. A task leaves the
+ * ready list inside a data group lock section, before it releases the lock, and
+ * must not be switched out there. Written under the kernel ISR lock. Read under
+ * the kernel locks, also by other cores, to know that the task is not inside a
+ * data group section. */
+    PRIVILEGED_DATA STATIC volatile BaseType_t xYieldToBlock[ configNUMBER_OF_CORES ] = { pdFALSE };
+
+/* Returns pdTRUE if the core yields because its task blocked, so that the task
+ * is switched out although its preemption is disabled. A task with a deferred
+ * state change serves it before it is switched out. */
+    #define taskYIELD_TO_BLOCK( xCoreID )                                                \
+        ( ( ( xYieldToBlock[ ( xCoreID ) ] != pdFALSE ) &&                               \
+            ( taskTASK_IS_READY( pxCurrentTCBs[ ( xCoreID ) ] ) == pdFALSE ) &&          \
+            ( taskDEFERRED_STATE_CHANGE( pxCurrentTCBs[ ( xCoreID ) ] ) == 0U ) ) ? pdTRUE : pdFALSE )
+
+    static BaseType_t prvGetExecutingCore( const TCB_t * pxTCB );
+
+/* Returns pdTRUE if a suspension or deletion of the task must be deferred.
+ * Only a task that runs on its core, and does not block there, can be inside a
+ * data group section, so only such a task with preemption disabled defers the
+ * request. No task runs before the scheduler starts, so nothing is deferred
+ * then. Called with the kernel locks held, so that the task is not switched in
+ * or out meanwhile. */
+    #if ( ( INCLUDE_vTaskDelete == 1 ) || ( INCLUDE_vTaskSuspend == 1 ) )
+        static BaseType_t prvTaskDefersStateChange( const TCB_t * pxTCB )
+        {
+            BaseType_t xReturn = pdFALSE;
+
+            if( ( xSchedulerRunning != pdFALSE ) && ( pxTCB->uxPreemptionDisable > 0U ) )
+            {
+                const BaseType_t xCore = prvGetExecutingCore( pxTCB );
+
+                if( ( xCore >= 0 ) && ( xYieldToBlock[ xCore ] == pdFALSE ) )
+                {
+                    xReturn = pdTRUE;
+                }
+                else
+                {
+                    mtCOVERAGE_TEST_MARKER();
+                }
+            }
+            else
+            {
+                mtCOVERAGE_TEST_MARKER();
+            }
+
+            return xReturn;
+        }
+    #endif /* #if ( ( INCLUDE_vTaskDelete == 1 ) || ( INCLUDE_vTaskSuspend == 1 ) ) */
+
+/* Carries out a suspension or deletion of the task that was deferred. Called in
+ * a kernel critical section, when the task no longer defers it, so a resume
+ * either finds the task suspended or cancels the request before it is read.
+ * Returns pdTRUE if it carried one out. */
+    static BaseType_t prvRunDeferredStateChange( TCB_t * pxTCB )
+    {
+        BaseType_t xReturn = pdFALSE;
+
+        #if ( INCLUDE_vTaskDelete == 1 )
+            if( ( taskDEFERRED_STATE_CHANGE( pxTCB ) & tskDEFERRED_DELETION ) != 0U )
+            {
+                vTaskDelete( pxTCB );
+                xReturn = pdTRUE;
+            }
+            else
+        #endif /* #if ( INCLUDE_vTaskDelete == 1 ) */
+        {
+            #if ( INCLUDE_vTaskSuspend == 1 )
+                if( ( taskDEFERRED_STATE_CHANGE( pxTCB ) & tskDEFERRED_SUSPENSION ) != 0U )
+                {
+                    vTaskSuspend( pxTCB );
+                    xReturn = pdTRUE;
+                }
+                else
+            #endif /* #if ( INCLUDE_vTaskSuspend == 1 ) */
+            {
+                ( void ) pxTCB;
+            }
+        }
+
+        return xReturn;
+    }
+
+#endif /* #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
 
 #if ( configGENERATE_RUN_TIME_STATS == 1 )
 
@@ -945,11 +1149,19 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
 
             portENABLE_INTERRUPTS();
 
-            /* Enabling interrupts should cause this core to immediately service
-             * the pending interrupt and yield. After servicing the pending interrupt,
+            /* Enabling interrupts lets this core service a pending yield interrupt.
+             * A task that its own core marked to yield, from an interrupt that did
+             * not yield, has no yield interrupt pending, so it yields here, where no
+             * lock is held and the critical nesting count is zero. After the yield,
              * the task needs to re-evaluate its run state within this loop, as
              * other cores may have requested this task to yield, potentially altering
              * its run state. */
+            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                if( pxThisTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD )
+                {
+                    portYIELD();
+                }
+            #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
 
             portDISABLE_INTERRUPTS();
 
@@ -967,6 +1179,43 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
                 }
             #endif
         }
+    }
+#endif /* #if ( configNUMBER_OF_CORES > 1 ) */
+
+/*-----------------------------------------------------------*/
+
+#if ( configNUMBER_OF_CORES > 1 )
+
+/* Returns the core a task is executing on, or -1 if it is not executing. A task
+ * marked taskTASK_SCHEDULED_TO_YIELD is still executing, but its run state no
+ * longer holds the core, so the core is found from pxCurrentTCBs. Must be
+ * called from a critical section. */
+    static BaseType_t prvGetExecutingCore( const TCB_t * pxTCB )
+    {
+        BaseType_t xCoreID;
+        BaseType_t xExecutingCore = ( BaseType_t ) -1;
+
+        if( taskTASK_IS_RUNNING( pxTCB ) != pdFALSE )
+        {
+            xExecutingCore = pxTCB->xTaskRunState;
+        }
+        else if( pxTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD )
+        {
+            for( xCoreID = 0; xCoreID < ( BaseType_t ) configNUMBER_OF_CORES; xCoreID++ )
+            {
+                if( pxCurrentTCBs[ xCoreID ] == pxTCB )
+                {
+                    xExecutingCore = xCoreID;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            mtCOVERAGE_TEST_MARKER();
+        }
+
+        return xExecutingCore;
     }
 #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
 
@@ -1026,12 +1275,50 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
                             #endif
                             {
                                 #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
-                                    if( pxCurrentTCBs[ xCoreID ]->xPreemptionDisable == pdFALSE )
-                                #endif
-                                {
-                                    xLowestPriorityToPreempt = xCurrentCoreTaskPriority;
-                                    xLowestPriorityCore = xCoreID;
-                                }
+                                    {
+                                        /* Acquire the TCB lock to prevent the task from
+                                         * changing its preemption state. */
+                                        #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                            portGET_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xCoreID ]->xTCBSpinlock ) );
+                                        #endif
+
+                                        if( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U )
+                                        {
+                                            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                                if( xLowestPriorityCore != -1 )
+                                                {
+                                                    /* Release the previously held TCB lock. */
+                                                    portRELEASE_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xLowestPriorityCore ]->xTCBSpinlock ) );
+                                                }
+                                            #endif
+                                            xLowestPriorityToPreempt = xCurrentCoreTaskPriority;
+                                            xLowestPriorityCore = xCoreID;
+                                        }
+                                        else
+                                        {
+                                            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                                {
+                                                    /* With granular locks the core is not requested
+                                                     * to yield. The yield is pended, and the task
+                                                     * takes it when it enables preemption. */
+                                                    xYieldPendings[ xCoreID ] = pdTRUE;
+                                                    portRELEASE_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xCoreID ]->xTCBSpinlock ) );
+                                                }
+                                            #else
+                                                {
+                                                    /* Without granular locks the core is skipped,
+                                                     * as its task keeps running until it yields. */
+                                                    mtCOVERAGE_TEST_MARKER();
+                                                }
+                                            #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+                                        }
+                                    }
+                                #else /* if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+                                    {
+                                        xLowestPriorityToPreempt = xCurrentCoreTaskPriority;
+                                        xLowestPriorityCore = xCoreID;
+                                    }
+                                #endif /* if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
                             }
                         }
                         else
@@ -1047,8 +1334,33 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
                             if( ( xCurrentCoreTaskPriority > ( ( BaseType_t ) tskIDLE_PRIORITY - 1 ) ) &&
                                 ( xCurrentCoreTaskPriority < ( BaseType_t ) pxTCB->uxPriority ) )
                             {
-                                prvYieldCore( xCoreID );
-                                xYieldCount++;
+                                #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                                    {
+                                        /* A core whose task has preemption disabled only
+                                         * pends the yield, so it is not counted, and the
+                                         * lowest priority core is still asked to yield.
+                                         * The TCB lock keeps the count from changing
+                                         * before prvYieldCore() reads it again. */
+                                        portGET_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xCoreID ]->xTCBSpinlock ) );
+
+                                        if( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U )
+                                        {
+                                            xYieldCount++;
+                                        }
+                                        else
+                                        {
+                                            mtCOVERAGE_TEST_MARKER();
+                                        }
+
+                                        prvYieldCore( xCoreID );
+                                        portRELEASE_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xCoreID ]->xTCBSpinlock ) );
+                                    }
+                                #else /* if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+                                    {
+                                        prvYieldCore( xCoreID );
+                                        xYieldCount++;
+                                    }
+                                #endif /* if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
                             }
                             else
                             {
@@ -1071,6 +1383,17 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
             {
                 prvYieldCore( xLowestPriorityCore );
             }
+
+            /* After requesting the target core to yield, the TCB lock can be released.
+             * Any task attempting to set the preemption disable count will check its
+             * run state first. If a yield has already been requested, it will service
+             * the yield request first before retrying to set the preemption disable count. */
+            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                if( xLowestPriorityCore >= 0 )
+                {
+                    portRELEASE_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xLowestPriorityCore ]->xTCBSpinlock ) );
+                }
+            #endif
 
             #if ( configRUN_MULTIPLE_PRIORITIES == 0 )
                 /* Verify that the calling core always yields to higher priority tasks. */
@@ -1332,12 +1655,45 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
                                     ( xYieldPendings[ uxCore ] == pdFALSE ) )
                                 {
                                     #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
-                                        if( pxCurrentTCBs[ uxCore ]->xPreemptionDisable == pdFALSE )
-                                    #endif
-                                    {
-                                        xLowestPriority = xTaskPriority;
-                                        xLowestPriorityCore = ( BaseType_t ) uxCore;
-                                    }
+                                        #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                            portGET_SPINLOCK( xCoreID, &( pxCurrentTCBs[ uxCore ]->xTCBSpinlock ) );
+                                        #endif
+
+                                        if( pxCurrentTCBs[ uxCore ]->uxPreemptionDisable == 0U )
+                                        {
+                                            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                                if( xLowestPriorityCore != -1 )
+                                                {
+                                                    portRELEASE_SPINLOCK( xCoreID, &( pxCurrentTCBs[ xLowestPriorityCore ]->xTCBSpinlock ) );
+                                                }
+                                            #endif
+                                            xLowestPriority = xTaskPriority;
+                                            xLowestPriorityCore = ( BaseType_t ) uxCore;
+                                        }
+                                        else
+                                        {
+                                            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                                {
+                                                    /* With granular locks the core is not requested
+                                                     * to yield. The yield is pended, and the task
+                                                     * takes it when it enables preemption. */
+                                                    xYieldPendings[ uxCore ] = pdTRUE;
+                                                    portRELEASE_SPINLOCK( xCoreID, &( pxCurrentTCBs[ uxCore ]->xTCBSpinlock ) );
+                                                }
+                                            #else
+                                                {
+                                                    /* Without granular locks the core is skipped,
+                                                     * as its task keeps running until it yields. */
+                                                    mtCOVERAGE_TEST_MARKER();
+                                                }
+                                            #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+                                        }
+                                    #else /* if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+                                        {
+                                            xLowestPriority = xTaskPriority;
+                                            xLowestPriorityCore = ( BaseType_t ) uxCore;
+                                        }
+                                    #endif /* if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
                                 }
                             }
                         }
@@ -1345,6 +1701,10 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
                         if( xLowestPriorityCore >= 0 )
                         {
                             prvYieldCore( xLowestPriorityCore );
+
+                            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                portRELEASE_SPINLOCK( xCoreID, &( pxCurrentTCBs[ xLowestPriorityCore ]->xTCBSpinlock ) );
+                            #endif
                         }
                     }
                 }
@@ -2043,6 +2403,12 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         }
     #endif
 
+    #if ( portUSING_GRANULAR_LOCKS == 1 )
+        {
+            portINIT_SPINLOCK( &pxNewTCB->xTCBSpinlock );
+        }
+    #endif
+
     /* Initialize the TCB stack to look as if the task was already running,
      * but had been interrupted by the scheduler.  The return address is set
      * to the start of the task function. Once the stack has been initialised
@@ -2311,144 +2677,225 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         BaseType_t xDeleteTCBInIdleTask = pdFALSE;
         BaseType_t xTaskIsRunningOrYielding;
 
+        #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+            BaseType_t xDeferredDeletion = pdFALSE;
+        #endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+
         traceENTER_vTaskDelete( xTaskToDelete );
 
         kernelENTER_CRITICAL();
         {
+            #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                const BaseType_t xCoreID = portGET_CORE_ID();
+            #endif /* ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) */
+
             /* If null is passed in here then it is the calling task that is
              * being deleted. */
             pxTCB = prvGetTCBFromHandle( xTaskToDelete );
             configASSERT( pxTCB != NULL );
 
-            /* Remove task from the ready/delayed list. */
-            if( uxListRemove( &( pxTCB->xStateListItem ) ) == ( UBaseType_t ) 0 )
-            {
-                taskRESET_READY_PRIORITY( pxTCB->uxPriority );
-            }
-            else
-            {
-                mtCOVERAGE_TEST_MARKER();
-            }
-
-            /* Is the task waiting on an event also? */
-            if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
-            {
-                ( void ) uxListRemove( &( pxTCB->xEventListItem ) );
-            }
-            else
-            {
-                mtCOVERAGE_TEST_MARKER();
-            }
-
-            /* Increment the uxTaskNumber also so kernel aware debuggers can
-             * detect that the task lists need re-generating.  This is done before
-             * portPRE_TASK_DELETE_HOOK() as in the Windows port that macro will
-             * not return. */
-            uxTaskNumber++;
-
-            /* Use temp variable as distinct sequence points for reading volatile
-             * variables prior to a logical operator to ensure compliance with
-             * MISRA C 2012 Rule 13.5. */
-            xTaskIsRunningOrYielding = taskTASK_IS_RUNNING_OR_SCHEDULED_TO_YIELD( pxTCB );
-
-            /* If the task is running (or yielding), we must add it to the
-             * termination list so that an idle task can delete it when it is
-             * no longer running. */
-            if( ( xSchedulerRunning != pdFALSE ) && ( xTaskIsRunningOrYielding != pdFALSE ) )
-            {
-                /* A running task or a task which is scheduled to yield is being
-                 * deleted. This cannot complete when the task is still running
-                 * on a core, as a context switch to another task is required.
-                 * Place the task in the termination list. The idle task will check
-                 * the termination list and free up any memory allocated by the
-                 * scheduler for the TCB and stack of the deleted task. */
-                vListInsertEnd( &xTasksWaitingTermination, &( pxTCB->xStateListItem ) );
-
-                /* Increment the ucTasksDeleted variable so the idle task knows
-                 * there is a task that has been deleted and that it should therefore
-                 * check the xTasksWaitingTermination list. */
-                ++uxDeletedTasksWaitingCleanUp;
-
-                /* Call the delete hook before portPRE_TASK_DELETE_HOOK() as
-                 * portPRE_TASK_DELETE_HOOK() does not return in the Win32 port. */
-                traceTASK_DELETE( pxTCB );
-
-                /* Delete the task TCB in idle task. */
-                xDeleteTCBInIdleTask = pdTRUE;
-
-                /* The pre-delete hook is primarily for the Windows simulator,
-                 * in which Windows specific clean up operations are performed,
-                 * after which it is not possible to yield away from this task -
-                 * hence xYieldPending is used to latch that a context switch is
-                 * required. */
-                #if ( configNUMBER_OF_CORES == 1 )
-                    portPRE_TASK_DELETE_HOOK( pxTCB, &( xYieldPendings[ 0 ] ) );
-                #else
-                    portPRE_TASK_DELETE_HOOK( pxTCB, &( xYieldPendings[ pxTCB->xTaskRunState ] ) );
-                #endif
-
-                /* In the case of SMP, it is possible that the task being deleted
-                 * is running on another core. We must evict the task before
-                 * exiting the critical section to ensure that the task cannot
-                 * take an action which puts it back on ready/state/event list,
-                 * thereby nullifying the delete operation. Once evicted, the
-                 * task won't be scheduled ever as it will no longer be on the
-                 * ready list. */
-                #if ( configNUMBER_OF_CORES > 1 )
+            #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                {
+                    /* Acquire the TCB lock before reading the preemption-disable
+                     * count to avoid a race with the target task running on another
+                     * core (which may be modifying uxPreemptionDisable concurrently). */
+                    portGET_SPINLOCK( xCoreID, &pxTCB->xTCBSpinlock );
                     {
-                        if( taskTASK_IS_RUNNING( pxTCB ) == pdTRUE )
+                        /* If the task runs on its core with preemption disabled, we need to defer the
+                         * deletion. The task carries it out when it enables preemption or
+                         * blocks. */
+                        if( prvTaskDefersStateChange( pxTCB ) != pdFALSE )
                         {
-                            if( pxTCB->xTaskRunState == ( BaseType_t ) portGET_CORE_ID() )
+                            /* Deletion takes priority over any other deferred action.
+                             * Overwrite the flag word so that a previously-queued
+                             * tskDEFERRED_SUSPENSION cannot be dispatched after this point.
+                             * The task carries out tskDEFERRED_DELETION when it enables
+                             * preemption or blocks. */
+                            pxTCB->uxDeferredStateChange = tskDEFERRED_DELETION;
+                            xDeferredDeletion = pdTRUE;
+                            portRELEASE_SPINLOCK( xCoreID, &pxTCB->xTCBSpinlock );
+                        }
+                        else
+                        {
+                            /* Reset all deferred state change flags since the task is
+                             * being deleted now. Any pending tskDEFERRED_SUSPENSION is irrelevant.
+                             * Failing to clear it would leave the tskDEFERRED_SUSPENSION latched
+                             * after the deletion completes, preventing the calling context from yielding. */
+                            pxTCB->uxDeferredStateChange = 0U;
+                        }
+                    }
+                }
+            #endif /* ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+            #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+                if( xDeferredDeletion == pdFALSE )
+            #endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+            {
+                /* Remove task from the ready/delayed list. */
+                if( uxListRemove( &( pxTCB->xStateListItem ) ) == ( UBaseType_t ) 0 )
+                {
+                    taskRESET_READY_PRIORITY( pxTCB->uxPriority );
+                }
+                else
+                {
+                    mtCOVERAGE_TEST_MARKER();
+                }
+
+                /* Is the task waiting on an event also? */
+                if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
+                {
+                    ( void ) uxListRemove( &( pxTCB->xEventListItem ) );
+                }
+                else
+                {
+                    mtCOVERAGE_TEST_MARKER();
+                }
+
+                /* Increment the uxTaskNumber also so kernel aware debuggers can
+                 * detect that the task lists need re-generating.  This is done before
+                 * portPRE_TASK_DELETE_HOOK() as in the Windows port that macro will
+                 * not return. */
+                uxTaskNumber++;
+
+                /* Use temp variable as distinct sequence points for reading volatile
+                 * variables prior to a logical operator to ensure compliance with
+                 * MISRA C 2012 Rule 13.5. */
+                xTaskIsRunningOrYielding = taskTASK_IS_RUNNING_OR_SCHEDULED_TO_YIELD( pxTCB );
+
+                /* If the task is running (or yielding), we must add it to the
+                 * termination list so that an idle task can delete it when it is
+                 * no longer running. */
+                if( ( xSchedulerRunning != pdFALSE ) && ( xTaskIsRunningOrYielding != pdFALSE ) )
+                {
+                    /* A running task or a task which is scheduled to yield is being
+                     * deleted. This cannot complete when the task is still running
+                     * on a core, as a context switch to another task is required.
+                     * Place the task in the termination list. The idle task will check
+                     * the termination list and free up any memory allocated by the
+                     * scheduler for the TCB and stack of the deleted task. */
+                    vListInsertEnd( &xTasksWaitingTermination, &( pxTCB->xStateListItem ) );
+
+                    /* Increment the ucTasksDeleted variable so the idle task knows
+                     * there is a task that has been deleted and that it should therefore
+                     * check the xTasksWaitingTermination list. */
+                    ++uxDeletedTasksWaitingCleanUp;
+
+                    /* Call the delete hook before portPRE_TASK_DELETE_HOOK() as
+                     * portPRE_TASK_DELETE_HOOK() does not return in the Win32 port. */
+                    traceTASK_DELETE( pxTCB );
+
+                    /* Delete the task TCB in idle task. */
+                    xDeleteTCBInIdleTask = pdTRUE;
+
+                    /* The pre-delete hook is primarily for the Windows simulator,
+                     * in which Windows specific clean up operations are performed,
+                     * after which it is not possible to yield away from this task -
+                     * hence xYieldPending is used to latch that a context switch is
+                     * required. */
+                    #if ( configNUMBER_OF_CORES == 1 )
+                        portPRE_TASK_DELETE_HOOK( pxTCB, &( xYieldPendings[ 0 ] ) );
+                    #else
+                        {
+                            const BaseType_t xExecutingCore = prvGetExecutingCore( pxTCB );
+
+                            /* Unused if the port does not define portPRE_TASK_DELETE_HOOK(). */
+                            ( void ) xExecutingCore;
+
+                            portPRE_TASK_DELETE_HOOK( pxTCB, &( xYieldPendings[ xExecutingCore ] ) );
+                        }
+                    #endif
+
+                    /* In the case of SMP, it is possible that the task being deleted
+                     * is running on another core. We must evict the task before
+                     * exiting the critical section to ensure that the task cannot
+                     * take an action which puts it back on ready/state/event list,
+                     * thereby nullifying the delete operation. Once evicted, the
+                     * task won't be scheduled ever as it will no longer be on the
+                     * ready list. */
+                    #if ( configNUMBER_OF_CORES > 1 )
+                        {
+                            if( taskTASK_IS_RUNNING( pxTCB ) == pdTRUE )
                             {
-                                configASSERT( uxSchedulerSuspended == 0 );
-                                taskYIELD_WITHIN_API();
+                                if( pxTCB->xTaskRunState == ( BaseType_t ) portGET_CORE_ID() )
+                                {
+                                    configASSERT( uxSchedulerSuspended == 0 );
+                                    taskYIELD_WITHIN_API();
+                                }
+                                else
+                                {
+                                    prvYieldCore( pxTCB->xTaskRunState );
+                                }
                             }
                             else
                             {
-                                prvYieldCore( pxTCB->xTaskRunState );
+                                #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                    {
+                                        /* The task can still run on another core although it is marked
+                                         * to yield. An interrupt on that core can ready a task of higher
+                                         * priority without requesting a context switch, which the API
+                                         * allows, as pxHigherPriorityTaskWoken is optional. The yield is
+                                         * then only pended, and the task would run on until the next tick
+                                         * or longer. Send the yield interrupt to the core here. */
+                                        const BaseType_t xExecutingCore = prvGetExecutingCore( pxTCB );
+
+                                        if( ( xExecutingCore >= 0 ) && ( xExecutingCore != ( BaseType_t ) portGET_CORE_ID() ) )
+                                        {
+                                            prvYieldCore( xExecutingCore );
+                                        }
+                                    }
+                                #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
                             }
                         }
-                    }
-                #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
-            }
-            else
-            {
-                --uxCurrentNumberOfTasks;
-                traceTASK_DELETE( pxTCB );
+                    #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
+                }
+                else
+                {
+                    --uxCurrentNumberOfTasks;
+                    traceTASK_DELETE( pxTCB );
 
-                /* Reset the next expected unblock time in case it referred to
-                 * the task that has just been deleted. */
-                prvResetNextTaskUnblockTime();
+                    /* Reset the next expected unblock time in case it referred to
+                     * the task that has just been deleted. */
+                    prvResetNextTaskUnblockTime();
+                }
+
+                #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                    portRELEASE_SPINLOCK( xCoreID, &pxTCB->xTCBSpinlock );
+                #endif
             }
         }
         kernelEXIT_CRITICAL();
 
-        /* If the task is not deleting itself, call prvDeleteTCB from outside of
-         * critical section. If a task deletes itself, prvDeleteTCB is called
-         * from prvCheckTasksWaitingTermination which is called from Idle task. */
-        if( xDeleteTCBInIdleTask != pdTRUE )
+        #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+            if( xDeferredDeletion == pdFALSE )
+        #endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
         {
-            prvDeleteTCB( pxTCB );
-        }
-
-        /* Force a reschedule if it is the currently running task that has just
-         * been deleted. */
-        #if ( configNUMBER_OF_CORES == 1 )
+            /* If the task is not deleting itself, call prvDeleteTCB from outside of
+             * critical section. If a task deletes itself, prvDeleteTCB is called
+             * from prvCheckTasksWaitingTermination which is called from Idle task. */
+            if( xDeleteTCBInIdleTask != pdTRUE )
             {
-                if( xSchedulerRunning != pdFALSE )
+                prvDeleteTCB( pxTCB );
+            }
+
+            /* Force a reschedule if it is the currently running task that has just
+             * been deleted. */
+            #if ( configNUMBER_OF_CORES == 1 )
                 {
-                    if( pxTCB == pxCurrentTCB )
+                    if( xSchedulerRunning != pdFALSE )
                     {
-                        configASSERT( uxSchedulerSuspended == 0 );
-                        taskYIELD_WITHIN_API();
-                    }
-                    else
-                    {
-                        mtCOVERAGE_TEST_MARKER();
+                        if( pxTCB == pxCurrentTCB )
+                        {
+                            configASSERT( uxSchedulerSuspended == 0 );
+                            taskYIELD_WITHIN_API();
+                        }
+                        else
+                        {
+                            mtCOVERAGE_TEST_MARKER();
+                        }
                     }
                 }
-            }
-        #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
+            #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
+        }
 
         traceRETURN_vTaskDelete();
     }
@@ -3022,9 +3469,11 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
                 {
                     /* Setting the priority of a running task down means
                      * there may now be another task of higher priority that
-                     * is ready to execute. */
-                    #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
-                        if( pxTCB->xPreemptionDisable == pdFALSE )
+                     * is ready to execute. With granular locks a task with
+                     * preemption disabled takes the yield when it enables
+                     * preemption. */
+                    #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 0 ) )
+                        if( pxTCB->uxPreemptionDisable == 0U )
                     #endif
                     {
                         xYieldRequired = pdTRUE;
@@ -3190,7 +3639,7 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
                              * selected by the previously requested core due to core affinity
                              * constraint and the SMP scheduler must select a new core to
                              * yield for the task. */
-                            prvYieldForTask( xTask );
+                            prvYieldForTask( pxTCB );
                         }
                     #else /* #if( configUSE_PREEMPTION == 1 ) */
                         {
@@ -3232,7 +3681,549 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
 
 /*-----------------------------------------------------------*/
 
-#if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+#if ( portUSING_GRANULAR_LOCKS == 1 )
+
+    static void prvTaskTCBLockCheckForRunStateChange( void )
+    {
+        const TCB_t * pxThisTCB;
+        BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+        /* This must only be called from within a task. */
+        portASSERT_IF_IN_ISR();
+
+        /* This function is always called with interrupts disabled
+         * so this is safe. */
+        pxThisTCB = pxCurrentTCBs[ xCoreID ];
+
+        while( pxThisTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD )
+        {
+            UBaseType_t uxPrevCriticalNesting;
+
+            /* The calling task has just entered a critical section and has been
+             * requested to yield. Release the locks, yield, and take the locks
+             * again. Then check the run state again, as it can change while the
+             * locks are taken. */
+            uxPrevCriticalNesting = portGET_CRITICAL_NESTING_COUNT( xCoreID );
+
+            if( uxPrevCriticalNesting > 0U )
+            {
+                portSET_CRITICAL_NESTING_COUNT( xCoreID, 0U );
+                portRELEASE_SPINLOCK( xCoreID, &pxCurrentTCBs[ xCoreID ]->xTCBSpinlock );
+            }
+            else
+            {
+                /* The caller has entered the critical section, so the nesting
+                 * count is above zero. */
+                mtCOVERAGE_TEST_MARKER();
+            }
+
+            portMEMORY_BARRIER();
+
+            portENABLE_INTERRUPTS();
+
+            /* Enabling interrupts lets this core service a pending yield interrupt.
+             * A task that its own core marked to yield, from an interrupt that did
+             * not yield, has no yield interrupt pending, so it yields here, where no
+             * lock is held and the critical nesting count is zero. After the yield,
+             * the task needs to re-evaluate its run state within this loop, as
+             * other cores may have requested this task to yield, potentially altering
+             * its run state. */
+            if( pxThisTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD )
+            {
+                portYIELD();
+            }
+
+            portDISABLE_INTERRUPTS();
+
+            xCoreID = ( BaseType_t ) portGET_CORE_ID();
+            portGET_SPINLOCK( xCoreID, &pxCurrentTCBs[ xCoreID ]->xTCBSpinlock );
+
+            portSET_CRITICAL_NESTING_COUNT( xCoreID, uxPrevCriticalNesting );
+        }
+    }
+
+    void vTaskTCBEnterCritical( void )
+    {
+        if( xSchedulerRunning != pdFALSE )
+        {
+            portDISABLE_INTERRUPTS();
+            {
+                const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+                portGET_SPINLOCK( xCoreID, &pxCurrentTCBs[ xCoreID ]->xTCBSpinlock );
+
+                portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+                if( ( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 1U ) &&
+                    ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U ) )
+                {
+                    prvTaskTCBLockCheckForRunStateChange();
+                }
+            }
+        }
+    }
+
+/* With granular locks the fast enable path skips this function unless
+ * taskPREEMPTION_ENABLE_WOULD_ACT is true, so a new action taken here at a
+ * preemption count of zero has to be added there too. */
+    void vTaskTCBExitCritical( void )
+    {
+        const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+        if( xSchedulerRunning != pdFALSE )
+        {
+            if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) > 0U )
+            {
+                BaseType_t xYieldCurrentTask = pdFALSE;
+
+                /* Get the xYieldPending stats inside the critical section. A
+                 * task with a deferred state change does not yield here, as in
+                 * vTaskExitCritical(). The enable path that runs the change
+                 * yields. */
+                if( ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U ) &&
+                    ( taskDEFERRED_STATE_CHANGE( pxCurrentTCBs[ xCoreID ] ) == 0U ) )
+                {
+                    xYieldCurrentTask = xYieldPendings[ xCoreID ];
+                }
+
+                portRELEASE_SPINLOCK( xCoreID, &pxCurrentTCBs[ xCoreID ]->xTCBSpinlock );
+
+                portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID );
+
+                /* If the critical nesting count is 0, enable interrupts */
+                if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+                {
+                    portENABLE_INTERRUPTS();
+
+                    if( xYieldCurrentTask != pdFALSE )
+                    {
+                        portYIELD();
+                    }
+                }
+            }
+        }
+    }
+
+#endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+/*-----------------------------------------------------------*/
+
+#if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+
+/* A task's uxPreemptionDisable is guarded by that task's own TCB spinlock. The TCB
+ * critical section takes the spinlock of the task running on the calling core, so it
+ * guards the count only when a task updates its own count. To update the count of
+ * another task, take the kernel ISR spinlock and then that task's spinlock.
+ * Two searches hold two TCB spinlocks at once, keeping the lowest priority
+ * candidate's while they take the next one: prvYieldForTask() and the placement
+ * of the previous task in prvSelectHighestPriorityTask(). Both run with the
+ * kernel ISR spinlock held, so only one core at a time holds two, and every
+ * other holder holds one and waits for no other TCB spinlock. No deadlock
+ * between two TCB spinlocks can arise. */
+    static BaseType_t prvPreemptionCountEnterCritical( const TaskHandle_t xTask,
+                                                       UBaseType_t * puxSavedInterruptStatus )
+    {
+        BaseType_t xOtherTask = pdFALSE;
+
+        if( ( xSchedulerRunning != pdFALSE ) && ( xTask != NULL ) )
+        {
+            *puxSavedInterruptStatus = portSET_INTERRUPT_MASK();
+
+            if( ( TCB_t * ) xTask != pxCurrentTCBs[ portGET_CORE_ID() ] )
+            {
+                /* A task that blocks reads its count in a kernel critical section
+                 * to decide that it yields, and again in the exit of the section.
+                 * The kernel ISR lock keeps the count from changing in between. */
+                kernelGET_ISR_LOCK( ( BaseType_t ) portGET_CORE_ID() );
+                portGET_SPINLOCK( ( BaseType_t ) portGET_CORE_ID(), &( ( ( TCB_t * ) xTask )->xTCBSpinlock ) );
+                xOtherTask = pdTRUE;
+            }
+            else
+            {
+                portCLEAR_INTERRUPT_MASK( *puxSavedInterruptStatus );
+            }
+        }
+
+        if( xOtherTask == pdFALSE )
+        {
+            kernelTCB_ENTER_CRITICAL();
+        }
+
+        return xOtherTask;
+    }
+
+    static void prvPreemptionCountExitCritical( const TaskHandle_t xTask,
+                                                BaseType_t xOtherTask,
+                                                UBaseType_t uxSavedInterruptStatus )
+    {
+        if( xOtherTask != pdFALSE )
+        {
+            portRELEASE_SPINLOCK( ( BaseType_t ) portGET_CORE_ID(), &( ( ( TCB_t * ) xTask )->xTCBSpinlock ) );
+            kernelRELEASE_ISR_LOCK( ( BaseType_t ) portGET_CORE_ID() );
+            portCLEAR_INTERRUPT_MASK( uxSavedInterruptStatus );
+        }
+        else
+        {
+            kernelTCB_EXIT_CRITICAL();
+        }
+    }
+
+#endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+/*-----------------------------------------------------------*/
+
+#if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+
+/* Requests the yield that was pended for the core that runs pxTCB while the
+ * task's preemption was disabled, and then sets xYieldRequested to pdTRUE.
+ * Called in a kernel critical section after the task's preemption count has
+ * reached zero. */
+    #define taskYIELD_PENDED_CORE_OF_TASK( pxTCB, xYieldRequested )                          \
+        do {                                                                                 \
+            const BaseType_t xExecutingCore = prvGetExecutingCore( pxTCB );                  \
+                                                                                             \
+            if( ( xExecutingCore >= 0 ) && ( xYieldPendings[ xExecutingCore ] != pdFALSE ) ) \
+            {                                                                                \
+                if( ( ( pxTCB )->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD ) &&           \
+                    ( xExecutingCore != ( BaseType_t ) portGET_CORE_ID() ) )                 \
+                {                                                                            \
+                    /* Marked without an IPI, so send one directly. */                       \
+                    portYIELD_CORE( xExecutingCore );                                        \
+                }                                                                            \
+                else                                                                         \
+                {                                                                            \
+                    prvYieldCore( xExecutingCore );                                          \
+                }                                                                            \
+                                                                                             \
+                ( xYieldRequested ) = pdTRUE;                                                \
+            }                                                                                \
+        } while( 0 )
+
+/* Bits returned by prvPreemptionCountDecrementForHandle(). The function sets
+ * taskPREEMPTION_COUNT_YIELD when the count reaches zero on a running task,
+ * also for a task that another core marked to yield while its preemption was
+ * disabled. The bit asks the caller to request the yield. */
+    #define taskPREEMPTION_COUNT_DEFERRED    ( ( UBaseType_t ) 1U )
+    #define taskPREEMPTION_COUNT_YIELD       ( ( UBaseType_t ) 2U )
+
+/* The part of xTaskPreemptionEnableWithYieldStatus() that runs while the count
+ * is guarded. A macro, so the NULL handle path keeps its flags in registers
+ * without relying on a compiler inline attribute. The fast enable path skips
+ * this macro unless taskPREEMPTION_ENABLE_WOULD_ACT is true, so a new action
+ * taken here at a count of zero has to be added there too. */
+    #define taskPREEMPTION_COUNT_DECREMENT( pxTCB, xHasDeferredAction, xTaskRequestedToYield )                                \
+        do {                                                                                                                       \
+            configASSERT( ( pxTCB ) != NULL );                                                                                     \
+            configASSERT( ( pxTCB )->uxPreemptionDisable > 0U );                                                                   \
+                                                                                                                               \
+            ( pxTCB )->uxPreemptionDisable--;                                                                                      \
+                                                                                                                               \
+            if( ( pxTCB )->uxPreemptionDisable == 0U )                                                                             \
+            {                                                                                                                      \
+                if( taskDEFERRED_STATE_CHANGE( pxTCB ) != 0U )                                                                     \
+                {                                                                                                                  \
+                    /* A deferred state change is pending. It is read again and dispatched after the critical section. */        \
+                    ( xHasDeferredAction ) = pdTRUE;                                                                               \
+                }                                                                                                                  \
+                else if( ( taskTASK_IS_RUNNING( pxTCB ) != pdFALSE ) && ( xYieldPendings[ ( pxTCB )->xTaskRunState ] != pdFALSE ) ) \
+                {                                                                                                                  \
+                    ( xTaskRequestedToYield ) = pdTRUE;                                                                            \
+                }                                                                                                                  \
+                else                                                                                                               \
+                {                                                                                                                  \
+                    mtCOVERAGE_TEST_MARKER();                                                                                      \
+                }                                                                                                                  \
+            }                                                                                                                      \
+            else                                                                                                                   \
+            {                                                                                                                      \
+                mtCOVERAGE_TEST_MARKER();                                                                                          \
+            }                                                                                                                      \
+        } while( 0 )
+
+/* Change the count of the task given by a non-NULL handle. Separate functions,
+ * so the state of this path stays out of the NULL handle path that every data
+ * group critical section takes. */
+    STATIC void prvPreemptionCountIncrementForHandle( const TaskHandle_t xTask ) PRIVILEGED_FUNCTION;
+    STATIC UBaseType_t prvPreemptionCountDecrementForHandle( const TaskHandle_t xTask ) PRIVILEGED_FUNCTION;
+
+    STATIC void prvPreemptionCountIncrementForHandle( const TaskHandle_t xTask )
+    {
+        TCB_t * pxTCB;
+        BaseType_t xOtherTask;
+        UBaseType_t uxSavedInterruptStatus = 0U;
+
+        xOtherTask = prvPreemptionCountEnterCritical( xTask, &uxSavedInterruptStatus );
+        {
+            pxTCB = prvGetTCBFromHandle( xTask );
+            configASSERT( pxTCB != NULL );
+
+            pxTCB->uxPreemptionDisable++;
+        }
+        prvPreemptionCountExitCritical( xTask, xOtherTask, uxSavedInterruptStatus );
+    }
+
+    STATIC UBaseType_t prvPreemptionCountDecrementForHandle( const TaskHandle_t xTask )
+    {
+        BaseType_t xHasDeferredAction = pdFALSE;
+        BaseType_t xTaskRequestedToYield = pdFALSE;
+        BaseType_t xOtherTask;
+        UBaseType_t uxSavedInterruptStatus = 0U;
+        UBaseType_t uxResult = 0U;
+
+        xOtherTask = prvPreemptionCountEnterCritical( xTask, &uxSavedInterruptStatus );
+        {
+            TCB_t * pxTCB = prvGetTCBFromHandle( xTask );
+
+            taskPREEMPTION_COUNT_DECREMENT( pxTCB, xHasDeferredAction, xTaskRequestedToYield );
+
+            /* prvYieldCore() marks a task whose preemption is disabled
+             * without sending an IPI. Once the count reaches zero, that
+             * yield is due. */
+            if( ( pxTCB->uxPreemptionDisable == 0U ) &&
+                ( xHasDeferredAction == pdFALSE ) &&
+                ( pxTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD ) )
+            {
+                xTaskRequestedToYield = pdTRUE;
+            }
+            else
+            {
+                mtCOVERAGE_TEST_MARKER();
+            }
+        }
+        prvPreemptionCountExitCritical( xTask, xOtherTask, uxSavedInterruptStatus );
+
+        if( xHasDeferredAction != pdFALSE )
+        {
+            uxResult |= taskPREEMPTION_COUNT_DEFERRED;
+        }
+
+        if( xTaskRequestedToYield != pdFALSE )
+        {
+            uxResult |= taskPREEMPTION_COUNT_YIELD;
+        }
+
+        return uxResult;
+    }
+
+/* Whether enabling the preemption of the task running on xCoreID has more to do
+ * than the decrement once its count reaches zero. These are the conditions that
+ * taskPREEMPTION_COUNT_DECREMENT and vTaskTCBExitCritical() act on, a deferred
+ * state change and a pended yield for the core. A task marked
+ * taskTASK_SCHEDULED_TO_YIELD always has the yield of its core pended, and is
+ * included as well. The fast enable path declines whenever this is true, so a
+ * condition added to either of them has to be added here. Called with the TCB
+ * spinlock of the task held and interrupts masked. */
+    #define taskPREEMPTION_ENABLE_WOULD_ACT( pxTCB, xCoreID ) \
+        ( ( taskDEFERRED_STATE_CHANGE( pxTCB ) != 0U ) ||     \
+          ( xYieldPendings[ ( xCoreID ) ] != pdFALSE ) ||     \
+          ( ( pxTCB )->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD ) )
+
+/* Raise the preemption count of the calling task under its TCB spinlock with
+ * interrupts masked, the protection the TCB critical section gives, without the
+ * rest of the TCB critical section. Returns pdFALSE without changing anything
+ * when the scheduler is not running, or when the calling task has been asked to
+ * yield and vTaskTCBEnterCritical() would service the yield before the count is
+ * raised. The caller then takes the TCB critical section path. */
+    static BaseType_t prvPreemptionDisableOwnFast( void )
+    {
+        BaseType_t xRaised = pdFALSE;
+
+        if( xSchedulerRunning != pdFALSE )
+        {
+            const UBaseType_t uxSavedInterruptStatus = portSET_INTERRUPT_MASK();
+            const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+            TCB_t * const pxTCB = pxCurrentTCBs[ xCoreID ];
+
+            portGET_SPINLOCK( xCoreID, &( pxTCB->xTCBSpinlock ) );
+
+            /* The same test as the run state check in vTaskTCBEnterCritical(). */
+            if( ( pxTCB->uxPreemptionDisable != 0U ) ||
+                ( portGET_CRITICAL_NESTING_COUNT( xCoreID ) != 0U ) ||
+                ( pxTCB->xTaskRunState != taskTASK_SCHEDULED_TO_YIELD ) )
+            {
+                pxTCB->uxPreemptionDisable++;
+                xRaised = pdTRUE;
+            }
+            else
+            {
+                mtCOVERAGE_TEST_MARKER();
+            }
+
+            portRELEASE_SPINLOCK( xCoreID, &( pxTCB->xTCBSpinlock ) );
+            portCLEAR_INTERRUPT_MASK( uxSavedInterruptStatus );
+        }
+
+        return xRaised;
+    }
+
+/* Lower the preemption count of the calling task under its TCB spinlock with
+ * interrupts masked. Returns pdFALSE without changing anything when the count
+ * would reach zero with work to do (see taskPREEMPTION_ENABLE_WOULD_ACT). The
+ * caller then takes the TCB critical section path. Called only when the
+ * scheduler is running. */
+    static BaseType_t prvPreemptionEnableOwnFast( void )
+    {
+        BaseType_t xLowered = pdFALSE;
+        const UBaseType_t uxSavedInterruptStatus = portSET_INTERRUPT_MASK();
+        const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+        TCB_t * const pxTCB = pxCurrentTCBs[ xCoreID ];
+
+        portGET_SPINLOCK( xCoreID, &( pxTCB->xTCBSpinlock ) );
+
+        configASSERT( pxTCB->uxPreemptionDisable > 0U );
+
+        if( ( pxTCB->uxPreemptionDisable > 1U ) ||
+            ( !taskPREEMPTION_ENABLE_WOULD_ACT( pxTCB, xCoreID ) ) )
+        {
+            pxTCB->uxPreemptionDisable--;
+            xLowered = pdTRUE;
+        }
+        else
+        {
+            mtCOVERAGE_TEST_MARKER();
+        }
+
+        portRELEASE_SPINLOCK( xCoreID, &( pxTCB->xTCBSpinlock ) );
+        portCLEAR_INTERRUPT_MASK( uxSavedInterruptStatus );
+
+        return xLowered;
+    }
+
+    void vTaskPreemptionDisable( const TaskHandle_t xTask )
+    {
+        TCB_t * pxTCB;
+
+        traceENTER_vTaskPreemptionDisable( xTask );
+
+        if( xTask == NULL )
+        {
+            if( prvPreemptionDisableOwnFast() == pdFALSE )
+            {
+                kernelTCB_ENTER_CRITICAL();
+                {
+                    if( xSchedulerRunning != pdFALSE )
+                    {
+                        pxTCB = prvGetTCBFromHandle( xTask );
+                        configASSERT( pxTCB != NULL );
+
+                        pxTCB->uxPreemptionDisable++;
+                    }
+                    else
+                    {
+                        mtCOVERAGE_TEST_MARKER();
+                    }
+                }
+                kernelTCB_EXIT_CRITICAL();
+            }
+        }
+        else if( xSchedulerRunning != pdFALSE )
+        {
+            prvPreemptionCountIncrementForHandle( xTask );
+        }
+        else
+        {
+            mtCOVERAGE_TEST_MARKER();
+        }
+
+        traceRETURN_vTaskPreemptionDisable();
+    }
+
+#endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+/*-----------------------------------------------------------*/
+
+#if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+
+    BaseType_t xTaskPreemptionEnableWithYieldStatus( const TaskHandle_t xTask )
+    {
+        TCB_t * pxTCB = NULL;
+        BaseType_t xHasDeferredAction = pdFALSE;
+        BaseType_t xAlreadyYielded = pdFALSE;
+        BaseType_t xTaskRequestedToYield = pdFALSE;
+
+        traceENTER_xTaskPreemptionEnableWithYieldStatus( xTask );
+
+        if( ( xSchedulerRunning != pdFALSE ) &&
+            ( ( xTask != NULL ) || ( prvPreemptionEnableOwnFast() == pdFALSE ) ) )
+        {
+            /* Lower the count and run a deferred action in one kernel critical
+             * section. Otherwise the task could be switched out with the count at
+             * zero and its request pending, and another core would then act on it
+             * directly. */
+            kernelENTER_CRITICAL();
+            {
+                if( xTask == NULL )
+                {
+                    kernelTCB_ENTER_CRITICAL();
+                    {
+                        /* Current task running on the core can not be changed by other core.
+                         * Get TCB from handle is safe to call within TCB critical section. */
+                        pxTCB = prvGetTCBFromHandle( xTask );
+                        taskPREEMPTION_COUNT_DECREMENT( pxTCB, xHasDeferredAction, xTaskRequestedToYield );
+                    }
+                    kernelTCB_EXIT_CRITICAL();
+                }
+                else
+                {
+                    const UBaseType_t uxResult = prvPreemptionCountDecrementForHandle( xTask );
+
+                    pxTCB = prvGetTCBFromHandle( xTask );
+                    xHasDeferredAction = ( ( uxResult & taskPREEMPTION_COUNT_DEFERRED ) != 0U ) ? pdTRUE : pdFALSE;
+                    xTaskRequestedToYield = ( ( uxResult & taskPREEMPTION_COUNT_YIELD ) != 0U ) ? pdTRUE : pdFALSE;
+                }
+
+                if( xHasDeferredAction != pdFALSE )
+                {
+                    if( prvRunDeferredStateChange( pxTCB ) != pdFALSE )
+                    {
+                        /* The change requests no yield of a task that was already
+                         * marked to yield while its preemption was disabled. */
+                        taskYIELD_PENDED_CORE_OF_TASK( pxTCB, xAlreadyYielded );
+                        xAlreadyYielded = pdTRUE;
+                    }
+                    else
+                    {
+                        /* The deferred state was cleared. A yield pended for the
+                         * task's core while its preemption was disabled is still
+                         * owed, as when no state change was deferred. */
+                        taskYIELD_PENDED_CORE_OF_TASK( pxTCB, xAlreadyYielded );
+                    }
+                }
+                else if( xTaskRequestedToYield != pdFALSE )
+                {
+                    /* prvYieldCore must be called in critical section. The kernel
+                     * critical section is held, so the yield is requested only if
+                     * it is still pended and is not taken twice. */
+                    taskYIELD_PENDED_CORE_OF_TASK( pxTCB, xAlreadyYielded );
+                    xAlreadyYielded = pdTRUE;
+                }
+                else
+                {
+                    mtCOVERAGE_TEST_MARKER();
+                }
+            }
+            kernelEXIT_CRITICAL();
+        }
+
+        traceRETURN_xTaskPreemptionEnableWithYieldStatus( xAlreadyYielded );
+
+        return xAlreadyYielded;
+    }
+#endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+/*-----------------------------------------------------------*/
+
+#if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+
+    void vTaskPreemptionEnable( const TaskHandle_t xTask )
+    {
+        traceENTER_vTaskPreemptionEnable( xTask );
+
+        ( void ) xTaskPreemptionEnableWithYieldStatus( xTask );
+
+        traceRETURN_vTaskPreemptionEnable();
+    }
+
+#endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+/*-----------------------------------------------------------*/
+
+#if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 0 ) )
 
     void vTaskPreemptionDisable( const TaskHandle_t xTask )
     {
@@ -3245,17 +4236,14 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
             pxTCB = prvGetTCBFromHandle( xTask );
             configASSERT( pxTCB != NULL );
 
-            pxTCB->xPreemptionDisable = pdTRUE;
+            pxTCB->uxPreemptionDisable = 1U;
         }
         kernelEXIT_CRITICAL();
 
         traceRETURN_vTaskPreemptionDisable();
     }
 
-#endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
 /*-----------------------------------------------------------*/
-
-#if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
 
     void vTaskPreemptionEnable( const TaskHandle_t xTask )
     {
@@ -3269,7 +4257,7 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
             pxTCB = prvGetTCBFromHandle( xTask );
             configASSERT( pxTCB != NULL );
 
-            pxTCB->xPreemptionDisable = pdFALSE;
+            pxTCB->uxPreemptionDisable = 0U;
 
             if( xSchedulerRunning != pdFALSE )
             {
@@ -3285,7 +4273,7 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         traceRETURN_vTaskPreemptionEnable();
     }
 
-#endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+#endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 0 ) ) */
 /*-----------------------------------------------------------*/
 
 #if ( INCLUDE_vTaskSuspend == 1 )
@@ -3294,82 +4282,146 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
     {
         TCB_t * pxTCB;
 
+        #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+            BaseType_t xDeferredSuspension = pdFALSE;
+        #endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+
         traceENTER_vTaskSuspend( xTaskToSuspend );
 
         kernelENTER_CRITICAL();
         {
+            #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                const BaseType_t xCoreID = portGET_CORE_ID();
+            #endif /* ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) */
+
             /* If null is passed in here then it is the running task that is
              * being suspended. */
             pxTCB = prvGetTCBFromHandle( xTaskToSuspend );
             configASSERT( pxTCB != NULL );
 
-            traceTASK_SUSPEND( pxTCB );
-
-            /* Remove task from the ready/delayed list and place in the
-             * suspended list. */
-            if( uxListRemove( &( pxTCB->xStateListItem ) ) == ( UBaseType_t ) 0 )
-            {
-                taskRESET_READY_PRIORITY( pxTCB->uxPriority );
-            }
-            else
-            {
-                mtCOVERAGE_TEST_MARKER();
-            }
-
-            /* Is the task waiting on an event also? */
-            if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
-            {
-                ( void ) uxListRemove( &( pxTCB->xEventListItem ) );
-            }
-            else
-            {
-                mtCOVERAGE_TEST_MARKER();
-            }
-
-            vListInsertEnd( &xSuspendedTaskList, &( pxTCB->xStateListItem ) );
-
-            #if ( configUSE_TASK_NOTIFICATIONS == 1 )
+            #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
                 {
-                    BaseType_t x;
+                    /* Acquire the TCB lock before reading the preemption-disable
+                     * count to avoid a race with the target task running on another
+                     * core (which may be modifying uxPreemptionDisable concurrently). */
+                    portGET_SPINLOCK( xCoreID, &pxTCB->xTCBSpinlock );
 
-                    for( x = ( BaseType_t ) 0; x < ( BaseType_t ) configTASK_NOTIFICATION_ARRAY_ENTRIES; x++ )
+                    /* If the task runs on its core with preemption disabled, we need to defer the
+                     * suspension. The task carries it out when it enables preemption or
+                     * blocks. */
+                    if( prvTaskDefersStateChange( pxTCB ) != pdFALSE )
                     {
-                        if( pxTCB->ucNotifyState[ x ] == taskWAITING_NOTIFICATION )
+                        /* Only queue the suspension if a deletion is not already deferred.
+                         * Deletion takes priority — if both are requested, the dispatcher
+                         * will only process the deletion. Recording tskDEFERRED_SUSPENSION on top of
+                         * a pending tskDEFERRED_DELETION would have no effect. */
+                        if( ( pxTCB->uxDeferredStateChange & tskDEFERRED_DELETION ) == 0U )
                         {
-                            /* The task was blocked to wait for a notification, but is
-                             * now suspended, so no notification was received. */
-                            pxTCB->ucNotifyState[ x ] = taskNOT_WAITING_NOTIFICATION;
+                            pxTCB->uxDeferredStateChange |= tskDEFERRED_SUSPENSION;
                         }
+
+                        xDeferredSuspension = pdTRUE;
+                        portRELEASE_SPINLOCK( xCoreID, &pxTCB->xTCBSpinlock );
+                    }
+                    else
+                    {
+                        /* Reset the deferred state change flags */
+                        pxTCB->uxDeferredStateChange &= ~tskDEFERRED_SUSPENSION;
                     }
                 }
-            #endif /* if ( configUSE_TASK_NOTIFICATIONS == 1 ) */
+            #endif /* ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) */
 
-            /* In the case of SMP, it is possible that the task being suspended
-             * is running on another core. We must evict the task before
-             * exiting the critical section to ensure that the task cannot
-             * take an action which puts it back on ready/state/event list,
-             * thereby nullifying the suspend operation. Once evicted, the
-             * task won't be scheduled before it is resumed as it will no longer
-             * be on the ready list. */
-            #if ( configNUMBER_OF_CORES > 1 )
+            #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+                if( xDeferredSuspension == pdFALSE )
+            #endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+            {
+                traceTASK_SUSPEND( pxTCB );
+
+                /* Remove task from the ready/delayed list and place in the
+                 * suspended list. */
+                if( uxListRemove( &( pxTCB->xStateListItem ) ) == ( UBaseType_t ) 0 )
                 {
-                    if( xSchedulerRunning != pdFALSE )
-                    {
-                        /* Reset the next expected unblock time in case it referred to the
-                         * task that is now in the Suspended state. */
-                        prvResetNextTaskUnblockTime();
+                    taskRESET_READY_PRIORITY( pxTCB->uxPriority );
+                }
+                else
+                {
+                    mtCOVERAGE_TEST_MARKER();
+                }
 
-                        if( taskTASK_IS_RUNNING( pxTCB ) == pdTRUE )
+                /* Is the task waiting on an event also? */
+                if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
+                {
+                    ( void ) uxListRemove( &( pxTCB->xEventListItem ) );
+                }
+                else
+                {
+                    mtCOVERAGE_TEST_MARKER();
+                }
+
+                vListInsertEnd( &xSuspendedTaskList, &( pxTCB->xStateListItem ) );
+
+                #if ( configUSE_TASK_NOTIFICATIONS == 1 )
+                    {
+                        BaseType_t x;
+
+                        for( x = ( BaseType_t ) 0; x < ( BaseType_t ) configTASK_NOTIFICATION_ARRAY_ENTRIES; x++ )
                         {
-                            if( pxTCB->xTaskRunState == ( BaseType_t ) portGET_CORE_ID() )
+                            if( pxTCB->ucNotifyState[ x ] == taskWAITING_NOTIFICATION )
                             {
-                                /* The current task has just been suspended. */
-                                configASSERT( uxSchedulerSuspended == 0 );
-                                vTaskYieldWithinAPI();
+                                /* The task was blocked to wait for a notification, but is
+                                 * now suspended, so no notification was received. */
+                                pxTCB->ucNotifyState[ x ] = taskNOT_WAITING_NOTIFICATION;
+                            }
+                        }
+                    }
+                #endif /* if ( configUSE_TASK_NOTIFICATIONS == 1 ) */
+
+                /* In the case of SMP, it is possible that the task being suspended
+                 * is running on another core. We must evict the task before
+                 * exiting the critical section to ensure that the task cannot
+                 * take an action which puts it back on ready/state/event list,
+                 * thereby nullifying the suspend operation. Once evicted, the
+                 * task won't be scheduled before it is resumed as it will no longer
+                 * be on the ready list. */
+                #if ( configNUMBER_OF_CORES > 1 )
+                    {
+                        if( xSchedulerRunning != pdFALSE )
+                        {
+                            /* Reset the next expected unblock time in case it referred to the
+                             * task that is now in the Suspended state. */
+                            prvResetNextTaskUnblockTime();
+
+                            if( taskTASK_IS_RUNNING( pxTCB ) == pdTRUE )
+                            {
+                                if( pxTCB->xTaskRunState == ( BaseType_t ) portGET_CORE_ID() )
+                                {
+                                    /* The current task has just been suspended. */
+                                    configASSERT( uxSchedulerSuspended == 0 );
+                                    vTaskYieldWithinAPI();
+                                }
+                                else
+                                {
+                                    prvYieldCore( pxTCB->xTaskRunState );
+                                }
                             }
                             else
                             {
-                                prvYieldCore( pxTCB->xTaskRunState );
+                                #if ( portUSING_GRANULAR_LOCKS == 1 )
+                                    {
+                                        /* The task can still run on another core although it is marked
+                                         * to yield. An interrupt on that core can ready a task of higher
+                                         * priority without requesting a context switch, which the API
+                                         * allows, as pxHigherPriorityTaskWoken is optional. The yield is
+                                         * then only pended, and the task would run on until the next tick
+                                         * or longer. Send the yield interrupt to the core here. */
+                                        const BaseType_t xExecutingCore = prvGetExecutingCore( pxTCB );
+
+                                        if( ( xExecutingCore >= 0 ) && ( xExecutingCore != ( BaseType_t ) portGET_CORE_ID() ) )
+                                        {
+                                            prvYieldCore( xExecutingCore );
+                                        }
+                                    }
+                                #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
                             }
                         }
                         else
@@ -3377,73 +4429,77 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
                             mtCOVERAGE_TEST_MARKER();
                         }
                     }
+                #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
+                #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                    portRELEASE_SPINLOCK( xCoreID, &pxTCB->xTCBSpinlock );
+                #endif
+            }
+        }
+        kernelEXIT_CRITICAL();
+
+        #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+            if( xDeferredSuspension == pdFALSE )
+        #endif /* #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+        {
+            #if ( configNUMBER_OF_CORES == 1 )
+                {
+                    UBaseType_t uxCurrentListLength;
+
+                    if( xSchedulerRunning != pdFALSE )
+                    {
+                        /* Reset the next expected unblock time in case it referred to the
+                         * task that is now in the Suspended state. */
+                        kernelENTER_CRITICAL();
+                        {
+                            prvResetNextTaskUnblockTime();
+                        }
+                        kernelEXIT_CRITICAL();
+                    }
+                    else
+                    {
+                        mtCOVERAGE_TEST_MARKER();
+                    }
+
+                    if( pxTCB == pxCurrentTCB )
+                    {
+                        if( xSchedulerRunning != pdFALSE )
+                        {
+                            /* The current task has just been suspended. */
+                            configASSERT( uxSchedulerSuspended == 0 );
+                            portYIELD_WITHIN_API();
+                        }
+                        else
+                        {
+                            /* The scheduler is not running, but the task that was pointed
+                             * to by pxCurrentTCB has just been suspended and pxCurrentTCB
+                             * must be adjusted to point to a different task. */
+
+                            /* Use a temp variable as a distinct sequence point for reading
+                             * volatile variables prior to a comparison to ensure compliance
+                             * with MISRA C 2012 Rule 13.2. */
+                            uxCurrentListLength = listCURRENT_LIST_LENGTH( &xSuspendedTaskList );
+
+                            if( uxCurrentListLength == uxCurrentNumberOfTasks )
+                            {
+                                /* No other tasks are ready, so set pxCurrentTCB back to
+                                 * NULL so when the next task is created pxCurrentTCB will
+                                 * be set to point to it no matter what its relative priority
+                                 * is. */
+                                pxCurrentTCB = NULL;
+                            }
+                            else
+                            {
+                                vTaskSwitchContext();
+                            }
+                        }
+                    }
                     else
                     {
                         mtCOVERAGE_TEST_MARKER();
                     }
                 }
-            #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
+            #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
         }
-        kernelEXIT_CRITICAL();
-
-        #if ( configNUMBER_OF_CORES == 1 )
-            {
-                UBaseType_t uxCurrentListLength;
-
-                if( xSchedulerRunning != pdFALSE )
-                {
-                    /* Reset the next expected unblock time in case it referred to the
-                     * task that is now in the Suspended state. */
-                    kernelENTER_CRITICAL();
-                    {
-                        prvResetNextTaskUnblockTime();
-                    }
-                    kernelEXIT_CRITICAL();
-                }
-                else
-                {
-                    mtCOVERAGE_TEST_MARKER();
-                }
-
-                if( pxTCB == pxCurrentTCB )
-                {
-                    if( xSchedulerRunning != pdFALSE )
-                    {
-                        /* The current task has just been suspended. */
-                        configASSERT( uxSchedulerSuspended == 0 );
-                        portYIELD_WITHIN_API();
-                    }
-                    else
-                    {
-                        /* The scheduler is not running, but the task that was pointed
-                         * to by pxCurrentTCB has just been suspended and pxCurrentTCB
-                         * must be adjusted to point to a different task. */
-
-                        /* Use a temp variable as a distinct sequence point for reading
-                         * volatile variables prior to a comparison to ensure compliance
-                         * with MISRA C 2012 Rule 13.2. */
-                        uxCurrentListLength = listCURRENT_LIST_LENGTH( &xSuspendedTaskList );
-
-                        if( uxCurrentListLength == uxCurrentNumberOfTasks )
-                        {
-                            /* No other tasks are ready, so set pxCurrentTCB back to
-                             * NULL so when the next task is created pxCurrentTCB will
-                             * be set to point to it no matter what its relative priority
-                             * is. */
-                            pxCurrentTCB = NULL;
-                        }
-                        else
-                        {
-                            vTaskSwitchContext();
-                        }
-                    }
-                }
-                else
-                {
-                    mtCOVERAGE_TEST_MARKER();
-                }
-            }
-        #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
 
         traceRETURN_vTaskSuspend();
     }
@@ -3527,6 +4583,10 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
     {
         TCB_t * const pxTCB = xTaskToResume;
 
+        #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+            BaseType_t xTaskResumed = pdFALSE;
+        #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+
         traceENTER_vTaskResume( xTaskToResume );
 
         /* It does not make sense to resume the calling task. */
@@ -3547,23 +4607,44 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         {
             kernelENTER_CRITICAL();
             {
-                if( prvTaskIsTaskSuspended( pxTCB ) != pdFALSE )
-                {
-                    traceTASK_RESUME( pxTCB );
+                #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                    {
+                        /* If the task being resumed is in a deferred suspension state,
+                         * we simply clear the deferred suspension state and return. */
+                        if( pxTCB->uxDeferredStateChange & tskDEFERRED_SUSPENSION )
+                        {
+                            pxTCB->uxDeferredStateChange &= ~tskDEFERRED_SUSPENSION;
+                            xTaskResumed = pdTRUE;
+                        }
+                        else
+                        {
+                            mtCOVERAGE_TEST_MARKER();
+                        }
+                    }
+                #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
 
-                    /* The ready list can be accessed even if the scheduler is
-                     * suspended because this is inside a critical section. */
-                    ( void ) uxListRemove( &( pxTCB->xStateListItem ) );
-                    prvAddTaskToReadyList( pxTCB );
-
-                    /* This yield may not cause the task just resumed to run,
-                     * but will leave the lists in the correct state for the
-                     * next yield. */
-                    taskYIELD_ANY_CORE_IF_USING_PREEMPTION( pxTCB );
-                }
-                else
+                #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                    if( xTaskResumed == pdFALSE )
+                #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
                 {
-                    mtCOVERAGE_TEST_MARKER();
+                    if( prvTaskIsTaskSuspended( pxTCB ) != pdFALSE )
+                    {
+                        traceTASK_RESUME( pxTCB );
+
+                        /* The ready list can be accessed even if the scheduler is
+                         * suspended because this is inside a critical section. */
+                        ( void ) uxListRemove( &( pxTCB->xStateListItem ) );
+                        prvAddTaskToReadyList( pxTCB );
+
+                        /* This yield may not cause the task just resumed to run,
+                         * but will leave the lists in the correct state for the
+                         * next yield. */
+                        taskYIELD_ANY_CORE_IF_USING_PREEMPTION( pxTCB );
+                    }
+                    else
+                    {
+                        mtCOVERAGE_TEST_MARKER();
+                    }
                 }
             }
             kernelEXIT_CRITICAL();
@@ -3587,6 +4668,10 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         BaseType_t xYieldRequired = pdFALSE;
         TCB_t * const pxTCB = xTaskToResume;
         UBaseType_t uxSavedInterruptStatus;
+
+        #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+            BaseType_t xTaskResumed = pdFALSE;
+        #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
 
         traceENTER_xTaskResumeFromISR( xTaskToResume );
 
@@ -3615,58 +4700,84 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         /* coverity[misra_c_2012_directive_4_7_violation] */
         uxSavedInterruptStatus = kernelENTER_CRITICAL_FROM_ISR();
         {
-            if( prvTaskIsTaskSuspended( pxTCB ) != pdFALSE )
-            {
-                traceTASK_RESUME_FROM_ISR( pxTCB );
-
-                /* Check the ready lists can be accessed. */
-                if( uxSchedulerSuspended == ( UBaseType_t ) 0U )
+            #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
                 {
-                    #if ( configNUMBER_OF_CORES == 1 )
+                    /* If the task being resumed is in a deferred suspension state,
+                     * we simply clear the deferred suspension state and return.
+                     * Every other write of uxDeferredStateChange holds the kernel
+                     * critical section, and xTaskPreemptionEnableWithYieldStatus()
+                     * reads the suspension request again in one before it acts, so
+                     * the kernel ISR lock held here serialises this clear with them
+                     * without the TCB lock. */
+                    if( pxTCB->uxDeferredStateChange & tskDEFERRED_SUSPENSION )
+                    {
+                        pxTCB->uxDeferredStateChange &= ~tskDEFERRED_SUSPENSION;
+                        xTaskResumed = pdTRUE;
+                    }
+                    else
+                    {
+                        mtCOVERAGE_TEST_MARKER();
+                    }
+                }
+            #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+
+            #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                if( xTaskResumed == pdFALSE )
+            #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+            {
+                if( prvTaskIsTaskSuspended( pxTCB ) != pdFALSE )
+                {
+                    traceTASK_RESUME_FROM_ISR( pxTCB );
+
+                    /* Check the ready lists can be accessed. */
+                    if( uxSchedulerSuspended == ( UBaseType_t ) 0U )
+                    {
+                        #if ( configNUMBER_OF_CORES == 1 )
+                            {
+                                /* Ready lists can be accessed so move the task from the
+                                 * suspended list to the ready list directly. */
+                                if( pxTCB->uxPriority > pxCurrentTCB->uxPriority )
+                                {
+                                    xYieldRequired = pdTRUE;
+
+                                    /* Mark that a yield is pending in case the user is not
+                                     * using the return value to initiate a context switch
+                                     * from the ISR using the port specific portYIELD_FROM_ISR(). */
+                                    xYieldPendings[ 0 ] = pdTRUE;
+                                }
+                                else
+                                {
+                                    mtCOVERAGE_TEST_MARKER();
+                                }
+                            }
+                        #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
+
+                        ( void ) uxListRemove( &( pxTCB->xStateListItem ) );
+                        prvAddTaskToReadyList( pxTCB );
+                    }
+                    else
+                    {
+                        /* The delayed or ready lists cannot be accessed so the task
+                         * is held in the pending ready list until the scheduler is
+                         * unsuspended. */
+                        vListInsertEnd( &( xPendingReadyList ), &( pxTCB->xEventListItem ) );
+                    }
+
+                    #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_PREEMPTION == 1 ) )
                         {
-                            /* Ready lists can be accessed so move the task from the
-                             * suspended list to the ready list directly. */
-                            if( pxTCB->uxPriority > pxCurrentTCB->uxPriority )
+                            prvYieldForTask( pxTCB );
+
+                            if( xYieldPendings[ portGET_CORE_ID() ] != pdFALSE )
                             {
                                 xYieldRequired = pdTRUE;
-
-                                /* Mark that a yield is pending in case the user is not
-                                 * using the return value to initiate a context switch
-                                 * from the ISR using the port specific portYIELD_FROM_ISR(). */
-                                xYieldPendings[ 0 ] = pdTRUE;
-                            }
-                            else
-                            {
-                                mtCOVERAGE_TEST_MARKER();
                             }
                         }
-                    #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
-
-                    ( void ) uxListRemove( &( pxTCB->xStateListItem ) );
-                    prvAddTaskToReadyList( pxTCB );
+                    #endif /* #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_PREEMPTION == 1 ) ) */
                 }
                 else
                 {
-                    /* The delayed or ready lists cannot be accessed so the task
-                     * is held in the pending ready list until the scheduler is
-                     * unsuspended. */
-                    vListInsertEnd( &( xPendingReadyList ), &( pxTCB->xEventListItem ) );
+                    mtCOVERAGE_TEST_MARKER();
                 }
-
-                #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_PREEMPTION == 1 ) )
-                    {
-                        prvYieldForTask( pxTCB );
-
-                        if( xYieldPendings[ portGET_CORE_ID() ] != pdFALSE )
-                        {
-                            xYieldRequired = pdTRUE;
-                        }
-                    }
-                #endif /* #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_PREEMPTION == 1 ) ) */
-            }
-            else
-            {
-                mtCOVERAGE_TEST_MARKER();
             }
         }
         kernelEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );
@@ -4065,7 +5176,15 @@ void vTaskSuspendAll( void )
                 /* uxSchedulerSuspended is increased after prvCheckForRunStateChange. The
                  * purpose is to prevent altering the variable when fromISR APIs are readying
                  * it. */
-                if( uxSchedulerSuspended == 0U )
+
+                /* A task with preemption disabled, for example one that holds a data
+                 * group lock, is not switched out, so its run state is not checked. */
+                #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                    if( ( uxSchedulerSuspended == 0U ) &&
+                        ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U ) )
+                #else
+                    if( uxSchedulerSuspended == 0U )
+                #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
                 {
                     prvCheckForRunStateChange();
                 }
@@ -4203,15 +5322,6 @@ BaseType_t xTaskResumeAll( void )
             uxSchedulerSuspended = ( UBaseType_t ) ( uxSchedulerSuspended - 1U );
             #if ( configNUMBER_OF_CORES > 1 )
                 {
-                    #if ( portUSING_GRANULAR_LOCKS == 1 )
-                        {
-                            if( uxSchedulerSuspended == 0U )
-                            {
-                                xSchedulerSuspendedFromCore = -1;
-                            }
-                        }
-                    #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
-
                     kernelRELEASE_TASK_LOCK( xCoreID );
                 }
             #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
@@ -4304,11 +5414,41 @@ BaseType_t xTaskResumeAll( void )
                         }
                     }
 
+                    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                        {
+                            /* This core stays recorded as the holder of the suspension
+                             * until the pended ticks are processed, so that a yield they
+                             * request of this core is only pended. */
+                            xSchedulerSuspendedFromCore = -1;
+                        }
+                    #endif
+
                     if( xYieldPendings[ xCoreID ] != pdFALSE )
                     {
                         #if ( configUSE_PREEMPTION != 0 )
                             {
-                                xAlreadyYielded = pdTRUE;
+                                #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                                    {
+                                        /* The exit from the critical section does not
+                                         * switch out a task with preemption disabled or
+                                         * with a deferred state change. Its caller yields
+                                         * itself, so that a task that blocked is switched
+                                         * out. */
+                                        if( ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U ) &&
+                                            ( taskDEFERRED_STATE_CHANGE( pxCurrentTCBs[ xCoreID ] ) == 0U ) )
+                                        {
+                                            xAlreadyYielded = pdTRUE;
+                                        }
+                                        else
+                                        {
+                                            mtCOVERAGE_TEST_MARKER();
+                                        }
+                                    }
+                                #else /* #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+                                    {
+                                        xAlreadyYielded = pdTRUE;
+                                    }
+                                #endif /* #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
                             }
                         #endif /* #if ( configUSE_PREEMPTION != 0 ) */
 
@@ -5175,11 +6315,35 @@ BaseType_t xTaskIncrementTick( void )
                     {
                         BaseType_t xCoreID;
 
+                        #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) )
+                            const BaseType_t xTickCoreID = ( BaseType_t ) portGET_CORE_ID();
+                        #endif
+
                         for( xCoreID = 0; xCoreID < ( ( BaseType_t ) configNUMBER_OF_CORES ); xCoreID++ )
                         {
                             if( listCURRENT_LIST_LENGTH( &( pxReadyTasksLists[ pxCurrentTCBs[ xCoreID ]->uxPriority ] ) ) > 1U )
                             {
-                                xYieldPendings[ xCoreID ] = pdTRUE;
+                                #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) )
+                                    {
+                                        /* Another core's task reads its yield pending flag under its
+                                         * own TCB spinlock when it enables preemption. Set the flag
+                                         * under the same lock, as prvYieldCore() does. */
+                                        if( xCoreID != xTickCoreID )
+                                        {
+                                            portGET_SPINLOCK( xTickCoreID, &( pxCurrentTCBs[ xCoreID ]->xTCBSpinlock ) );
+                                            xYieldPendings[ xCoreID ] = pdTRUE;
+                                            portRELEASE_SPINLOCK( xTickCoreID, &( pxCurrentTCBs[ xCoreID ]->xTCBSpinlock ) );
+                                        }
+                                        else
+                                        {
+                                            xYieldPendings[ xCoreID ] = pdTRUE;
+                                        }
+                                    }
+                                #else /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) ) */
+                                    {
+                                        xYieldPendings[ xCoreID ] = pdTRUE;
+                                    }
+                                #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) ) */
                             }
                             else
                             {
@@ -5235,11 +6399,36 @@ BaseType_t xTaskIncrementTick( void )
 
                         for( xCoreID = 0; xCoreID < ( BaseType_t ) configNUMBER_OF_CORES; xCoreID++ )
                         {
-                            #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
-                                if( pxCurrentTCBs[ xCoreID ]->xPreemptionDisable == pdFALSE )
+                            BaseType_t xPreemptible = pdTRUE;
+                            BaseType_t xYieldPending;
+
+                            /* Read another core's preemption disable count and yield pending
+                             * flag under its TCB spinlock, the lock its task holds when it
+                             * enables preemption. Either this core sees the count at zero and
+                             * requests the yield, or that task sees the flag and yields. */
+                            #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) )
+                                if( xCoreID != xCurrentCoreID )
+                                {
+                                    portGET_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xCoreID ]->xTCBSpinlock ) );
+                                }
                             #endif
+                            #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+                                if( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable != 0U )
+                                {
+                                    xPreemptible = pdFALSE;
+                                }
+                            #endif
+                            xYieldPending = xYieldPendings[ xCoreID ];
+                            #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) )
+                                if( xCoreID != xCurrentCoreID )
+                                {
+                                    portRELEASE_SPINLOCK( xCurrentCoreID, &( pxCurrentTCBs[ xCoreID ]->xTCBSpinlock ) );
+                                }
+                            #endif
+
+                            if( xPreemptible != pdFALSE )
                             {
-                                if( xYieldPendings[ xCoreID ] != pdFALSE )
+                                if( xYieldPending != pdFALSE )
                                 {
                                     if( xCoreID == xCurrentCoreID )
                                     {
@@ -5553,15 +6742,42 @@ BaseType_t xTaskIncrementTick( void )
         kernelGET_TASK_LOCK( xCoreID ); /* Must always acquire the task lock first. */
         kernelGET_ISR_LOCK( xCoreID );
         {
+            #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                BaseType_t xKeepTask = ( uxSchedulerSuspended != ( UBaseType_t ) 0U ) ? pdTRUE : pdFALSE;
+            #endif
+
             /* vTaskSwitchContext() must never be called from within a critical section.
              * This is not necessarily true for single core FreeRTOS, but it is for this
              * SMP port. */
             configASSERT( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0 );
 
-            if( uxSchedulerSuspended != ( UBaseType_t ) 0U )
+            #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                {
+                    /* A task with preemption disabled can be inside a data group
+                     * section, so it is switched out only when it blocked. A task
+                     * that is kept off the ready list keeps the mark until it is
+                     * switched out. */
+                    if( ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable != 0U ) &&
+                        ( taskYIELD_TO_BLOCK( xCoreID ) == pdFALSE ) )
+                    {
+                        xKeepTask = pdTRUE;
+                    }
+
+                    if( ( xKeepTask == pdFALSE ) ||
+                        ( taskTASK_IS_READY( pxCurrentTCBs[ xCoreID ] ) != pdFALSE ) )
+                    {
+                        xYieldToBlock[ xCoreID ] = pdFALSE;
+                    }
+                }
+
+                if( xKeepTask != pdFALSE )
+            #else /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
+                if( uxSchedulerSuspended != ( UBaseType_t ) 0U )
+            #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
             {
-                /* The scheduler is currently suspended - do not allow a context
-                 * switch. */
+                /* The scheduler is currently suspended or the task
+                 * has requested to not be preempted - do not allow
+                 * a context switch. */
                 xYieldPendings[ xCoreID ] = pdTRUE;
             }
             else
@@ -7418,22 +8634,131 @@ STATIC void prvResetNextTaskUnblockTime( void )
     {
         UBaseType_t ulState;
 
+        #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+            BaseType_t xServeDeferredStateChange;
+        #endif
+
         traceENTER_vTaskYieldWithinAPI();
 
-        ulState = portSET_INTERRUPT_MASK();
-        {
-            const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+        #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+            {
+                /* A task with preemption disabled is not switched out while it is
+                 * ready, because it can be inside a data group section, so the yield
+                 * is pended. A task that blocked has left the ready list and is
+                 * switched out. Its preemption stays disabled when it runs again. A
+                 * suspension or deletion deferred while the task ran is carried out
+                 * first, so that it does not wait while the task is blocked. The
+                 * decision is taken under the kernel ISR lock, which moves between
+                 * lists by other cores and every deferral hold. */
+                do
+                {
+                    BaseType_t xYield = pdFALSE;
 
-            if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
-            {
-                portYIELD();
+                    xServeDeferredStateChange = pdFALSE;
+
+                    ulState = portSET_INTERRUPT_MASK();
+                    {
+                        const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+                        if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) != 0U )
+                        {
+                            xYieldPendings[ xCoreID ] = pdTRUE;
+                        }
+                        else
+                        {
+                            kernelGET_ISR_LOCK( xCoreID );
+
+                            if( taskTASK_IS_READY( pxCurrentTCBs[ xCoreID ] ) == pdFALSE )
+                            {
+                                xYieldToBlock[ xCoreID ] = pdTRUE;
+
+                                if( taskDEFERRED_STATE_CHANGE( pxCurrentTCBs[ xCoreID ] ) != 0U )
+                                {
+                                    xServeDeferredStateChange = pdTRUE;
+                                }
+                                else
+                                {
+                                    xYield = pdTRUE;
+                                }
+                            }
+                            else
+                            {
+                                xYieldToBlock[ xCoreID ] = pdFALSE;
+
+                                if( ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U ) &&
+                                    ( taskDEFERRED_STATE_CHANGE( pxCurrentTCBs[ xCoreID ] ) == 0U ) )
+                                {
+                                    xYield = pdTRUE;
+                                }
+                                else
+                                {
+                                    xYieldPendings[ xCoreID ] = pdTRUE;
+                                }
+                            }
+
+                            kernelRELEASE_ISR_LOCK( xCoreID );
+
+                            if( xYield != pdFALSE )
+                            {
+                                portYIELD();
+                            }
+                            else
+                            {
+                                mtCOVERAGE_TEST_MARKER();
+                            }
+                        }
+                    }
+                    portCLEAR_INTERRUPT_MASK( ulState );
+
+                    if( xServeDeferredStateChange != pdFALSE )
+                    {
+                        /* The request and the block are read again under the locks.
+                         * A task that is ready again, woken meanwhile, keeps the
+                         * request deferred and runs on. vTaskSuspend() and
+                         * vTaskDelete() act at once for a task that blocks. The next
+                         * pass switches out the task that is still blocked. */
+                        kernelENTER_CRITICAL();
+                        {
+                            const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+                            TCB_t * const pxTCB = pxCurrentTCBs[ xCoreID ];
+
+                            if( taskTASK_IS_READY( pxTCB ) == pdFALSE )
+                            {
+                                ( void ) prvRunDeferredStateChange( pxTCB );
+                            }
+                            else
+                            {
+                                xYieldToBlock[ xCoreID ] = pdFALSE;
+                                xYieldPendings[ xCoreID ] = pdTRUE;
+                                xServeDeferredStateChange = pdFALSE;
+                            }
+                        }
+                        kernelEXIT_CRITICAL();
+                    }
+                    else
+                    {
+                        mtCOVERAGE_TEST_MARKER();
+                    }
+                } while( xServeDeferredStateChange != pdFALSE );
             }
-            else
+        #else /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
             {
-                xYieldPendings[ xCoreID ] = pdTRUE;
+                ulState = portSET_INTERRUPT_MASK();
+                {
+                    const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
+
+                    if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 0U )
+                    {
+                        portYIELD();
+                    }
+                    else
+                    {
+                        xYieldPendings[ xCoreID ] = pdTRUE;
+                    }
+                }
+                portCLEAR_INTERRUPT_MASK( ulState );
             }
-        }
-        portCLEAR_INTERRUPT_MASK( ulState );
+        #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
 
         traceRETURN_vTaskYieldWithinAPI();
     }
@@ -7514,7 +8839,12 @@ STATIC void prvResetNextTaskUnblockTime( void )
                  * interrupt.  Only assert if the critical nesting count is 1 to
                  * protect against recursive calls if the assert function also uses a
                  * critical section. */
-                if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 1U )
+                #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+                    if( ( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 1U ) &&
+                        ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U ) )
+                #else
+                    if( portGET_CRITICAL_NESTING_COUNT( xCoreID ) == 1U )
+                #endif /* #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
                 {
                     portASSERT_IF_IN_ISR();
 
@@ -7538,6 +8868,7 @@ STATIC void prvResetNextTaskUnblockTime( void )
     }
 
 #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
+
 /*-----------------------------------------------------------*/
 
 #if ( configNUMBER_OF_CORES > 1 )
@@ -7651,7 +8982,12 @@ STATIC void prvResetNextTaskUnblockTime( void )
                         BaseType_t xYieldCurrentTask;
 
                         /* Get the xYieldPending status inside the critical section. */
-                        if( xYieldPendings[ xCoreID ] == pdTRUE )
+                        if( ( xYieldPendings[ xCoreID ] == pdTRUE )
+                            #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
+                                && ( pxCurrentTCBs[ xCoreID ]->uxPreemptionDisable == 0U ) &&
+                                ( pxCurrentTCBs[ xCoreID ]->uxDeferredStateChange == 0U )
+                            #endif /* ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) */
+                            )
                         {
                             xYieldCurrentTask = pdTRUE;
                         }
@@ -9423,6 +10759,15 @@ void vTaskResetState( void )
     #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
         {
             xSchedulerSuspendedFromCore = -1;
+        }
+    #endif
+
+    #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+        {
+            for( xCoreID = 0; xCoreID < configNUMBER_OF_CORES; xCoreID++ )
+            {
+                xYieldToBlock[ xCoreID ] = pdFALSE;
+            }
         }
     #endif
 

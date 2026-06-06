@@ -1922,6 +1922,14 @@
     #define traceRETURN_vTaskPreemptionEnable()
 #endif
 
+#ifndef traceENTER_xTaskPreemptionEnableWithYieldStatus
+    #define traceENTER_xTaskPreemptionEnableWithYieldStatus( xTask )
+#endif
+
+#ifndef traceRETURN_xTaskPreemptionEnableWithYieldStatus
+    #define traceRETURN_xTaskPreemptionEnableWithYieldStatus( xReturn )
+#endif
+
 #ifndef traceENTER_vTaskSuspend
     #define traceENTER_vTaskSuspend( xTaskToSuspend )
 #endif
@@ -3265,7 +3273,13 @@ typedef struct xSTATIC_TCB
     #endif
     uint8_t ucDummy7[ configMAX_TASK_NAME_LEN ];
     #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
-        BaseType_t xDummy25;
+        UBaseType_t xDummy25;
+    #endif
+    #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+        UBaseType_t xDummy26;
+    #endif
+    #if ( portUSING_GRANULAR_LOCKS == 1 )
+        portSPINLOCK_TYPE xDummy27;
     #endif
     #if ( ( portSTACK_GROWTH > 0 ) || ( configRECORD_STACK_HIGH_ADDRESS == 1 ) )
         void * pxDummy8;

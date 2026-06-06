@@ -1496,6 +1496,39 @@ BaseType_t xTaskResumeFromISR( TaskHandle_t xTaskToResume ) PRIVILEGED_FUNCTION;
  * @param xTask The handle of the task to disable preemption. Passing NULL
  * disables preemption for the calling task.
  *
+ * Other cores and the tick do not preempt a task with preemption disabled. If
+ * it blocks, for example in vTaskDelay() or in a queue receive, it is switched
+ * out, and its preemption is still disabled when it runs again.
+ *
+ * With granular locks (portUSING_GRANULAR_LOCKS == 1) this function and
+ * vTaskPreemptionEnable() do nothing before the scheduler starts. A disable
+ * before the start must not be paired with an enable after it. Let the task
+ * disable its preemption when it starts to run instead.
+ *
+ * With granular locks, call this function with the handle of another task only
+ * while that task cannot run on another core. Otherwise let the task disable its
+ * own preemption. A task that blocks, or that another core suspends or deletes,
+ * is switched out a short time later. If another core disables the preemption of
+ * the task in between, the task keeps running. A delay can then end early, or
+ * the task can be added to an event list twice. If the task was also asked to
+ * yield, it can wait at the start of its next critical section until its
+ * preemption is enabled again.
+ *
+ * With granular locks (portUSING_GRANULAR_LOCKS == 1) the task is also not
+ * switched out by its own yield while it is ready to run, and a suspension or
+ * deletion of the task while it runs is deferred until it enables preemption,
+ * or until it blocks. This includes vTaskSuspend( NULL ) and
+ * vTaskDelete( NULL ), which return if the caller has preemption disabled.
+ *
+ * With granular locks and configRUN_MULTIPLE_PRIORITIES set to 0, a task with
+ * preemption disabled is not switched out when a higher priority task becomes
+ * ready, so while preemption is disabled tasks of different priorities can run
+ * at the same time. The kernel's own sections with preemption disabled are
+ * short.
+ *
+ * With granular locks this function must not be called while the scheduler is
+ * suspended.
+ *
  * Example usage:
  *
  * void vTaskCode( void *pvParameters )
@@ -1530,6 +1563,13 @@ BaseType_t xTaskResumeFromISR( TaskHandle_t xTaskToResume ) PRIVILEGED_FUNCTION;
  * @param xTask The handle of the task to enable preemption. Passing NULL
  * enables preemption for the calling task.
  *
+ * With granular locks the calls are counted. Preemption is enabled again when
+ * vTaskPreemptionEnable() has been called once for each vTaskPreemptionDisable().
+ * A call without a matching vTaskPreemptionDisable() is not allowed.
+ *
+ * With granular locks this function must not be called while the scheduler is
+ * suspended.
+ *
  * Example usage:
  *
  * void vTaskCode( void *pvParameters )
@@ -1554,6 +1594,24 @@ BaseType_t xTaskResumeFromISR( TaskHandle_t xTaskToResume ) PRIVILEGED_FUNCTION;
  * }
  */
     void vTaskPreemptionEnable( const TaskHandle_t xTask );
+#endif
+
+#if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+
+/*
+ * THIS FUNCTION MUST NOT BE USED FROM APPLICATION CODE.  IT IS ONLY
+ * INTENDED FOR USE WHEN IMPLEMENTING A PORT OF THE SCHEDULER AND IS
+ * AN INTERFACE WHICH IS FOR THE EXCLUSIVE USE OF THE SCHEDULER.
+ *
+ * @param xTask The handle of the task to enable preemption. Passing NULL
+ * enables preemption for the calling task.
+ *
+ * @return pdTRUE if enabling preemption for the task requested a yield of the
+ * core that runs it, or carried out a deferred suspension or deletion,
+ * otherwise pdFALSE. The scheduler uses it to decide whether the caller still
+ * has to yield after the enable.
+ */
+    BaseType_t xTaskPreemptionEnableWithYieldStatus( const TaskHandle_t xTask );
 #endif
 
 /*-----------------------------------------------------------
