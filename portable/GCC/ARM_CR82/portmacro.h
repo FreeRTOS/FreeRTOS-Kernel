@@ -108,6 +108,8 @@
 
 /**
  * @brief SVC numbers.
+ *
+ * SVCs 114-117 are retired and must not be reused.
  */
 
 #define portSVC_SYSTEM_CALL_EXIT                    104
@@ -120,10 +122,30 @@
 #define portSVC_UNMASK_ALL_INTERRUPTS               111
 #define portSVC_UNMASK_INTERRUPTS                   112
 #define portSVC_CHECK_PRIVILEGE                     113
-#define portSVC_SAVE_TASK_CONTEXT                   114
-#define portSVC_RESTORE_CONTEXT                     115
-#define portSVC_DELETE_CURRENT_TASK                 116
-#define portSVC_INTERRUPT_CORE                      117
+
+#if !defined(__ASSEMBLER__)
+    /**
+     * @brief Report a rejected SVC from EL1 exception context.
+     *
+     * Override the weak default to record the fault using trusted task state.
+     * Interrupts are masked. Do not call FreeRTOS APIs, block, or enable
+     * interrupts here. Place the implementation in privileged_functions.
+     *
+     * @param usSVCNumber Rejected SVC immediate.
+     * @param ullFaultAddress Address of the SVC instruction.
+     * @param ullSavedPstate Caller's saved SPSR_EL1 value.
+     *
+     * @return pdTRUE to quarantine the current EL0 task in a stackless,
+     * pre-emptible EL0 loop. Subsequent recovery, including whether to delete
+     * the task, is application policy. The port never resumes the faulting
+     * instruction stream. pdFALSE, the default, stops the calling core. EL1
+     * faults always stop the core, regardless of the return value. Other cores
+     * are not stopped by this hook.
+     */
+    extern BaseType_t xApplicationInvalidSVCHandler( uint16_t usSVCNumber,
+                                                     uint64_t ullFaultAddress,
+                                                     uint64_t ullSavedPstate );
+#endif
 
 #define portYIELD_FROM_ISR( x )    portEND_SWITCHING_ISR( x )
 #define portYIELD()                __asm volatile ( "SVC %0" : : "i" ( portSVC_YIELD ) : "memory" )
@@ -139,10 +161,11 @@
     extern UBaseType_t uxPortSetInterruptMaskFromISR( void );
     extern void vPortClearInterruptMask( UBaseType_t uxNewMaskValue );
     extern void vPortClearInterruptMaskFromISR( UBaseType_t uxNewMaskValue );
-    extern void vInterruptCore( uint32_t ulInterruptID, uint8_t ucCoreID );
+    extern void vInterruptCore( UBaseType_t uxCoreID );
 #endif /* if !defined(__ASSEMBLER__) */
 
-/* Use SVC so this is safe from EL0. EL1 sites in the port use direct MSR. */
+/* Interrupt control is EL1-only, including when called from an MPU system call.
+ * The SVC handler rejects calls originating at EL0. */
 #define portDISABLE_INTERRUPTS() __asm volatile ( "SVC %0" : : "i" ( portSVC_DISABLE_INTERRUPTS ) : "memory" )
 
 #define portENABLE_INTERRUPTS()  __asm volatile ( "SVC %0" : : "i" ( portSVC_ENABLE_INTERRUPTS ) : "memory" )
@@ -278,8 +301,8 @@
     #define portGET_CORE_ID()                ucPortGetCoreID()
     #define portGET_CORE_ID_FROM_ISR()       ucPortGetCoreIDFromIsr()
 
-    /* Use SGI 0 as the yield core interrupt. */
-    #define portYIELD_CORE( xCoreID )                          vInterruptCore( portYIELD_CORE_INT_ID, ( uint8_t ) xCoreID )
+    /* EL1-only helper. The port constructs SGI 0 for the validated target core. */
+    #define portYIELD_CORE( xCoreID )                          vInterruptCore( ( UBaseType_t ) xCoreID )
 
     #define portRELEASE_ISR_LOCK( xCoreID )                    vPortRecursiveLock( ( uint8_t ) xCoreID, eIsrLock, pdFALSE )
     #define portGET_ISR_LOCK( xCoreID )                        vPortRecursiveLock( ( uint8_t ) xCoreID, eIsrLock, pdTRUE )
@@ -530,8 +553,20 @@
     #define portPRIVILEGE_BIT        ( 0x0UL )
 
 #endif /* #if ( configENABLE_MPU == 1 ) */
-
 #define portPSTATE_I_BIT             ( 0x7 )
+
+/* Clear User Mask Access to prevent EL0 from accessing DAIF directly. */
+#define portSCTLR_EL1_UMA            ( 1ULL << 9ULL )
+
+/* Constants required to setup the initial task context. */
+#define portPSTATE_MODE_BITS_MASK    ( 0x0C )
+#define portSP_ELx                   ( ( StackType_t ) 0x01 )
+#define portSP_EL0                   ( ( StackType_t ) 0x00 )
+#define portEL1                      ( 0x04 )
+#define portEL0                      ( 0x00 )
+
+#define portINITIAL_PSTATE_EL0       ( portEL0 | portSP_EL0 )
+#define portINITIAL_PSTATE_EL1       ( portEL1 | portSP_EL0 )
 
 /* *INDENT-OFF* */
 #ifdef __cplusplus

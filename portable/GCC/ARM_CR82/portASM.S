@@ -79,6 +79,16 @@
    .global vPortSaveTaskContext
    .global vPortRestoreTaskContext
 
+   .macro portREQUIRE_EL1_SVC
+/* Test the saved execution mode is an EL1 mode.
+ * This is needed to be confirmed before executing any
+ * EL1-only service (e.g., `Start_First_Task`) which is
+ * not allowed from an EL0 execution mode. */
+AND X1, X5, # portPSTATE_MODE_BITS_MASK
+CMP X1, # portEL1
+B.NE Reject_Invalid_SVC
+   .endm
+
 #if ( configENABLE_MPU == 1 )
 
    .macro portLOAD_MPU_REGIONS_ADDRESSES
@@ -608,12 +618,15 @@ B.EQ FreeRTOS_Yield
 
 /* portSVC_START_FIRST_TASK: start first task on this core without saving any prior context. */
 CMP X2, # portSVC_START_FIRST_TASK
-B.EQ Start_First_Task
+B.NE 1f
+portREQUIRE_EL1_SVC
+B Start_First_Task
 
 1:
 /* portSVC_DISABLE_INTERRUPTS: disable IRQs (DAIF.I) in SPSR_EL1 without touching task context. */
 CMP X2, # portSVC_DISABLE_INTERRUPTS
 B.NE 2f
+portREQUIRE_EL1_SVC
 ORR X5, X5, # (1 << portPSTATE_I_BIT) /* Set I bit in SPSR_EL1 */
 MSR ELR_EL1, X4
 MSR SPSR_EL1, X5
@@ -628,6 +641,7 @@ ERET
 /* portSVC_ENABLE_INTERRUPTS: enable IRQs (DAIF.I clear) in SPSR_EL1 without touching task context. */
 CMP X2, # portSVC_ENABLE_INTERRUPTS
 B.NE 3f
+portREQUIRE_EL1_SVC
 BIC X5, X5, # (1 << portPSTATE_I_BIT) /* Clear I bit in SPSR_EL1 */
 MSR ELR_EL1, X4
 MSR SPSR_EL1, X5
@@ -650,9 +664,10 @@ LDP XZR, X1, [ SP ], # 0x10
 ERET
 
 4:
-/* portSVC_MASK_ALL_INTERRUPTS: set ICC_PMR_EL1 to max API mask and return previous-mask-equal flag in X0. */
+/* portSVC_MASK_ALL_INTERRUPTS: set ICC_PMR_EL1 to max API mask and return the previous mask in X0. */
 CMP X2, # portSVC_MASK_ALL_INTERRUPTS
 B.NE 5f
+portREQUIRE_EL1_SVC
 /* Read current PMR and compare. */
 MRS X0, ICC_PMR_EL1
 CMP X0, # portMAX_API_PRIORITY_MASK
@@ -684,6 +699,7 @@ ERET
 /* portSVC_UNMASK_ALL_INTERRUPTS: set ICC_PMR_EL1 to portUNMASK_VALUE to unmask all interrupts. */
 CMP X2, # portSVC_UNMASK_ALL_INTERRUPTS
 B.NE 6f
+portREQUIRE_EL1_SVC
 /* Disable IRQs while updating PMR. */
 MSR DAIFSET, # 2
 DSB SY
@@ -707,6 +723,7 @@ ERET
 /* portSVC_UNMASK_INTERRUPTS: set ICC_PMR_EL1 to uxNewMaskValue stored in X0. */
 CMP X2, # portSVC_UNMASK_INTERRUPTS
 B.NE 7f
+portREQUIRE_EL1_SVC
 /* Disable IRQs while updating PMR. */
 MSR DAIFSET, # 2
 DSB SY
@@ -744,82 +761,21 @@ ERET
 #endif /* #if ( configENABLE_MPU == 1 ) */
 
 8:
-/* portSVC_SAVE_TASK_CONTEXT: Save task's context */
-CMP X2, # portSVC_SAVE_TASK_CONTEXT
-B.NE 9f
-MSR ELR_EL1, X4
-MSR SPSR_EL1, X5
-/* Restore X5-X0. */
-LDP X4, X5, [ SP ], # 0x10
-LDP X2, X3, [ SP ], # 0x10
-LDP X0, X1, [ SP ], # 0x10
-portSAVE_CONTEXT
-ERET
-
-9:
-/* portSVC_RESTORE_CONTEXT: Restore task's context */
-CMP X2, # portSVC_RESTORE_CONTEXT
-B.NE 10f
-MSR ELR_EL1, X4
-MSR SPSR_EL1, X5
-/* Restore X5-X0. */
-LDP X4, X5, [ SP ], # 0x10
-LDP X2, X3, [ SP ], # 0x10
-LDP X0, X1, [ SP ], # 0x10
-portRESTORE_CONTEXT
-ERET
-
-10:
-/* portSVC_DELETE_CURRENT_TASK: Delete current task */
-CMP X2, # portSVC_DELETE_CURRENT_TASK
-B.NE 11f
-/* Restore X5-X0. */
-LDP X4, X5, [ SP ], #0x10
-LDP X2, X3, [ SP ], # 0x10
-LDP X0, X1, [ SP ], # 0x10
-#if ( configNUMBER_OF_CORES == 1 )
-   adrp    X0, pxCurrentTCB
-   add     X0, X0, :lo12:pxCurrentTCB   /* X0 = &pxCurrentTCB */
-#else
-   adrp    X0, pxCurrentTCBs
-   add     X0, X0, :lo12:pxCurrentTCBs  /* X0 = &pxCurrentTCBs */
-   /* Get the core ID to index the TCB correctly. */
-   MRS X1, MPIDR_EL1  /* Read the Multiprocessor Affinity Register */
-   AND X1, X1, # 0xff /* Extract Aff0 which contains the core ID */
-   LSL X1, X1, # 3    /* Scale the core ID to the size of a pointer (64-bit system) */
-   ADD X0, X0, X1     /* Add the offset for the current core's TCB pointer */
-#endif
-LDR X0, [ X0 ] /* X0 = pxCurrentTCB */
-B vTaskDelete
-
-11:
-/* portSVC_INTERRUPT_CORE: Interrupt core */
-CMP X2, # portSVC_INTERRUPT_CORE
-B.NE 12f
-LDR X0, [ SP, # 0x20 ]                    /* Original X0 */
-MSR ICC_SGI1R_EL1, X0                     /* X0 contains the value to write to ICC_SGI1R_EL1 */
-MSR ELR_EL1, X4
-MSR SPSR_EL1, X5
-/* Restore X5-X0. */
-LDP X4, X5, [SP], #0x10
-LDP X2, X3, [ SP ], # 0x10
-LDP X0, X1, [ SP ], # 0x10
-ERET
-
-12:
 #if ( configENABLE_MPU == 1 )
    /* ---------- SystemCallEnter? ---------------------------------*/
    LDR     X3, =NUM_SYSTEM_CALLS
    CMP     X2, X3
-   BLO     121f                          /* imm 0 … NUM_SYSCALLS-1 */
+   BLO     81f                           /* imm 0 … NUM_SYSCALLS-1 */
 
    /* ---------- SystemCallExit? ----------------------------------*/
    LDR     X3, =portSVC_SYSTEM_CALL_EXIT
    CMP     X2, X3
-   BEQ     122f
+   B.NE    Reject_Invalid_SVC
+   portREQUIRE_EL1_SVC
+   B       82f
 
 /* ---------- SystemCallEnter -------------------------------------*/
-121:
+81:
    /* If calling task is privileged, directly tail-call the implementation at EL1. */
    savefuncontextgpregs
    BL xPortIsTaskPrivileged
@@ -875,12 +831,14 @@ ERET
    ERET
 
 priv_path:
+   /* A privileged TCB implies an EL1 caller in supported execution flows.
+    * Defensively verify that invariant against the saved PSTATE. */
+   portREQUIRE_EL1_SVC
    /* Load implementation address: uxSystemCallImplementations[X2] (64-bit entries). */
    adrp    X3, uxSystemCallImplementations
    add     X3, X3, :lo12:uxSystemCallImplementations
-   LSL     X2, X2, #3           /* Multiply index by size of pointer (8 bytes). */
-   ADD     X3, X3, X2           /* X3 = &uxSystemCallImplementations[X2] */
-   LDR     X3, [ X3 ]           /* X3 = uxSystemCallImplementations[X2] */
+   LDR     X3, [ X3, X2, LSL #3 ]
+   CBZ     X3, Reject_Invalid_SVC
    /* Return from exception directly to implementation; preserve original LR and registers. */
    MSR     ELR_EL1, X3
    MSR     SPSR_EL1, X5
@@ -891,7 +849,7 @@ priv_path:
    ERET
 
    /* ---------- SystemCallExit -----------------------------------*/
-122:
+82:
    LDR     X0, [ SP, # 0x20 ]    /* Restore X0 without changing SP as it contains system call return value */
    savefuncontextgpregs
    BL      vSystemCallExit
@@ -902,6 +860,28 @@ priv_path:
    LDP     XZR, X1, [ SP ], #0x10
    ERET
 #endif /* #if ( configENABLE_MPU == 1 ) */
+
+/* A rejected SVC never resumes its caller. The helper returns only after
+ * programming ELR/SPSR for an application-approved EL0 quarantine loop. */
+Reject_Invalid_SVC:
+MOV X0, X2
+SUB X1, X4, #4
+MOV X2, X5
+BL vPortHandleInvalidSVC
+/* Discard the temporary X0-X5 save area; the caller will never use it again. */
+ADD SP, SP, #0x30
+ERET
+
+#if ( configENABLE_MPU == 1 )
+/* Must remain in EL0-executable memory. No stack or user data is accessed. */
+.global vPortInvalidSVCQuarantine
+.type vPortInvalidSVCQuarantine, %function
+vPortInvalidSVCQuarantine:
+/* Unlike WFE, the YIELD hint cannot be configured to trap from EL0. */
+YIELD
+B vPortInvalidSVCQuarantine
+.size vPortInvalidSVCQuarantine, . - vPortInvalidSVCQuarantine
+#endif
 
 /* ---------- Unexpected EC – just hang in place ---------------------------*/
 FreeRTOS_Abort:
