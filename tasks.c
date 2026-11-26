@@ -4384,16 +4384,11 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
             {
                 #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
                 {
-                    /* In SMP + granular-locks builds, an earlier-deferred suspension
-                     * can be dispatched at the same time another core is calling
-                     * vTaskDelete() on the same TCB. The dispatcher in
-                     * xTaskPreemptionEnableWithYieldStatus releases the TCB
-                     * spinlock before calling us, leaving a small window in which
-                     * vTaskDelete can complete its immediate path and move the TCB
-                     * onto xTasksWaitingTermination. If that has happened, the
-                     * deletion takes precedence — abort here rather than moving
-                     * the TCB off the termination list (which would silently drop
-                     * the deletion request and leak the TCB). */
+                    /* A task that another core deleted while it was running stays
+                     * in xTasksWaitingTermination until it is switched out, and can
+                     * be suspended in that time, for example by a third core. The
+                     * deletion takes precedence. Moving the TCB off the termination
+                     * list would drop the deletion and leak the TCB. */
                     if( listLIST_ITEM_CONTAINER( &( pxTCB->xStateListItem ) ) == &xTasksWaitingTermination )
                     {
                         portRELEASE_SPINLOCK( xCoreID, &pxTCB->xTCBSpinlock );
