@@ -416,6 +416,12 @@
                         portYIELD_CORE( xCoreToYield );                                               \
                         pxCurrentTCBs[ xCoreToYield ]->xTaskRunState = taskTASK_SCHEDULED_TO_YIELD;   \
                     }                                                                                 \
+                    else if( xYieldPendings[ xCoreToYield ] != pdFALSE )                              \
+                    {                                                                                 \
+                        /* Marked without an interrupt, by its own core or while its */               \
+                        /* preemption was disabled. */                                                \
+                        portYIELD_CORE( xCoreToYield );                                               \
+                    }                                                                                 \
                 }                                                                                     \
                 else                                                                                  \
                 {                                                                                     \
@@ -1072,11 +1078,20 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
 
             portENABLE_INTERRUPTS();
 
-            /* Enabling interrupts should cause this core to immediately service
-             * the pending interrupt and yield. After servicing the pending interrupt,
+            /* Enabling interrupts lets this core service a pending yield interrupt.
+             * A task that its own core marked to yield, from an interrupt that did
+             * not yield, has no yield interrupt pending, so it yields here, where no
+             * lock is held and the critical nesting count is zero. After the yield,
              * the task needs to re-evaluate its run state within this loop, as
              * other cores may have requested this task to yield, potentially altering
              * its run state. */
+            #if ( portUSING_GRANULAR_LOCKS == 1 )
+                if( ( pxThisTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD ) &&
+                    ( xSchedulerSuspendedFromCore != xCoreID ) )
+                {
+                    portYIELD();
+                }
+            #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
 
             portDISABLE_INTERRUPTS();
 
@@ -3577,11 +3592,18 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
 
             portENABLE_INTERRUPTS();
 
-            /* Enabling interrupts should cause this core to immediately service
-             * the pending interrupt and yield. After servicing the pending interrupt,
+            /* Enabling interrupts lets this core service a pending yield interrupt.
+             * A task that its own core marked to yield, from an interrupt that did
+             * not yield, has no yield interrupt pending, so it yields here, where no
+             * lock is held and the critical nesting count is zero. After the yield,
              * the task needs to re-evaluate its run state within this loop, as
              * other cores may have requested this task to yield, potentially altering
              * its run state. */
+            if( ( pxThisTCB->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD ) &&
+                ( xSchedulerSuspendedFromCore != xCoreID ) )
+            {
+                portYIELD();
+            }
 
             portDISABLE_INTERRUPTS();
 
@@ -3698,13 +3720,11 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
 
             xTaskPreemptionEnableWithYieldStatus( NULL );
 
-
-
-            /* Enabling interrupts should cause this core to immediately service
-             * the pending interrupt and yield. After servicing the pending interrupt,
-             * the task needs to re-evaluate its run state within this loop, as
-             * other cores may have requested this task to yield, potentially altering
-             * its run state. */
+            /* Enabling interrupts lets this core service a pending yield interrupt,
+             * and enabling preemption yields for a yield pended for this core. After
+             * the yield, the task needs to re-evaluate its run state within this
+             * loop, as other cores may have requested this task to yield,
+             * potentially altering its run state. */
 
             vTaskPreemptionDisable( NULL );
 
@@ -4182,7 +4202,7 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
             if( ( ( pxTCB )->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD ) &&           \
                 ( xExecutingCore != ( BaseType_t ) portGET_CORE_ID() ) )                 \
             {                                                                            \
-                /* Marked without an IPI. prvYieldCore() would skip it. */               \
+                /* Marked without an IPI, so send one directly. */                       \
                 portYIELD_CORE( xExecutingCore );                                        \
             }                                                                            \
             else                                                                         \
