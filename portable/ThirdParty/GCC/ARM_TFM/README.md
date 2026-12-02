@@ -2,7 +2,7 @@
 
 This port adds the support that FreeRTOS applications can call the secure
 services in Trusted Firmware M(TF-M) through Platform Security Architecture
-(PSA) API based on the ARM Cortex-M23, Cortex-M33, Cortex-M42,Cortex-M52,
+(PSA) API based on the ARM Cortex-M23, Cortex-M33, Cortex-M42, Cortex-M52,
 Cortex-M55, Cortex-M85 and Arm China STAR-MC3 platform.
 
 The Platform Security Architecture (PSA) makes it quicker, easier and cheaper
