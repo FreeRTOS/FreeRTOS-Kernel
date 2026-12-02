@@ -160,26 +160,26 @@ add_library(freertos_kernel_port OBJECT
         GCC/ARM_CM35P_NTZ/non_secure/mpu_wrappers_v2_asm.c>
 
     # ARMv8.1-M ports for GCC
-    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_NONSECURE>:
-        GCC/ARM_CM55/non_secure/port.c
-        GCC/ARM_CM55/non_secure/portasm.c
-        GCC/ARM_CM55/non_secure/mpu_wrappers_v2_asm.c>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM42_NONSECURE>:
+        GCC/ARM_CM42/non_secure/port.c
+        GCC/ARM_CM42/non_secure/portasm.c
+        GCC/ARM_CM42/non_secure/mpu_wrappers_v2_asm.c>
 
-    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_SECURE>:
-        GCC/ARM_CM55/secure/secure_context_port.c
-        GCC/ARM_CM55/secure/secure_context.c
-        GCC/ARM_CM55/secure/secure_heap.c
-        GCC/ARM_CM55/secure/secure_init.c>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM42_SECURE>:
+        GCC/ARM_CM42/secure/secure_context_port.c
+        GCC/ARM_CM42/secure/secure_context.c
+        GCC/ARM_CM42/secure/secure_heap.c
+        GCC/ARM_CM42/secure/secure_init.c>
 
-    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_NTZ_NONSECURE>:
-        GCC/ARM_CM55_NTZ/non_secure/port.c
-        GCC/ARM_CM55_NTZ/non_secure/portasm.c
-        GCC/ARM_CM55_NTZ/non_secure/mpu_wrappers_v2_asm.c>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM42_NTZ_NONSECURE>:
+        GCC/ARM_CM42_NTZ/non_secure/port.c
+        GCC/ARM_CM42_NTZ/non_secure/portasm.c
+        GCC/ARM_CM42_NTZ/non_secure/mpu_wrappers_v2_asm.c>
 
-    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_TFM>:
-        GCC/ARM_CM55_NTZ/non_secure/port.c
-        GCC/ARM_CM55_NTZ/non_secure/portasm.c
-        GCC/ARM_CM55_NTZ/non_secure/mpu_wrappers_v2_asm.c
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM42_TFM>:
+        GCC/ARM_CM42_NTZ/non_secure/port.c
+        GCC/ARM_CM42_NTZ/non_secure/portasm.c
+        GCC/ARM_CM42_NTZ/non_secure/mpu_wrappers_v2_asm.c
         ThirdParty/GCC/ARM_TFM/os_wrapper_freertos.c>
 
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM52_NONSECURE>:
@@ -202,6 +202,28 @@ add_library(freertos_kernel_port OBJECT
         GCC/ARM_CM52_NTZ/non_secure/port.c
         GCC/ARM_CM52_NTZ/non_secure/portasm.c
         GCC/ARM_CM52_NTZ/non_secure/mpu_wrappers_v2_asm.c
+        ThirdParty/GCC/ARM_TFM/os_wrapper_freertos.c>
+
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_NONSECURE>:
+        GCC/ARM_CM55/non_secure/port.c
+        GCC/ARM_CM55/non_secure/portasm.c
+        GCC/ARM_CM55/non_secure/mpu_wrappers_v2_asm.c>
+
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_SECURE>:
+        GCC/ARM_CM55/secure/secure_context_port.c
+        GCC/ARM_CM55/secure/secure_context.c
+        GCC/ARM_CM55/secure/secure_heap.c
+        GCC/ARM_CM55/secure/secure_init.c>
+
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_NTZ_NONSECURE>:
+        GCC/ARM_CM55_NTZ/non_secure/port.c
+        GCC/ARM_CM55_NTZ/non_secure/portasm.c
+        GCC/ARM_CM55_NTZ/non_secure/mpu_wrappers_v2_asm.c>
+
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_TFM>:
+        GCC/ARM_CM55_NTZ/non_secure/port.c
+        GCC/ARM_CM55_NTZ/non_secure/portasm.c
+        GCC/ARM_CM55_NTZ/non_secure/mpu_wrappers_v2_asm.c
         ThirdParty/GCC/ARM_TFM/os_wrapper_freertos.c>
 
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM85_NONSECURE>:
@@ -526,26 +548,26 @@ add_library(freertos_kernel_port OBJECT
         IAR/ARM_CM35P_NTZ/non_secure/mpu_wrappers_v2_asm.S>
 
     # ARMv8.1-M ports for IAR EWARM
-    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_NONSECURE>:
-        IAR/ARM_CM55/non_secure/port.c
-        IAR/ARM_CM55/non_secure/portasm.s
-        IAR/ARM_CM55/non_secure/mpu_wrappers_v2_asm.S>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM42_NONSECURE>:
+        IAR/ARM_CM42/non_secure/port.c
+        IAR/ARM_CM42/non_secure/portasm.s
+        IAR/ARM_CM42/non_secure/mpu_wrappers_v2_asm.S>
 
-    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_SECURE>:
-        IAR/ARM_CM55/secure/secure_context_port_asm.s
-        IAR/ARM_CM55/secure/secure_context.c
-        IAR/ARM_CM55/secure/secure_heap.c
-        IAR/ARM_CM55/secure/secure_init.c>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM42_SECURE>:
+        IAR/ARM_CM42/secure/secure_context_port_asm.s
+        IAR/ARM_CM42/secure/secure_context.c
+        IAR/ARM_CM42/secure/secure_heap.c
+        IAR/ARM_CM42/secure/secure_init.c>
 
-    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_NTZ_NONSECURE>:
-        IAR/ARM_CM55_NTZ/non_secure/port.c
-        IAR/ARM_CM55_NTZ/non_secure/portasm.s
-        IAR/ARM_CM55_NTZ/non_secure/mpu_wrappers_v2_asm.S>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM42_NTZ_NONSECURE>:
+        IAR/ARM_CM42_NTZ/non_secure/port.c
+        IAR/ARM_CM42_NTZ/non_secure/portasm.s
+        IAR/ARM_CM42_NTZ/non_secure/mpu_wrappers_v2_asm.S>
 
-    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_TFM>:
-        IAR/ARM_CM55_NTZ/non_secure/port.c
-        IAR/ARM_CM55_NTZ/non_secure/portasm.s
-        IAR/ARM_CM55_NTZ/non_secure/mpu_wrappers_v2_asm.S
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM42_TFM>:
+        IAR/ARM_CM42_NTZ/non_secure/port.c
+        IAR/ARM_CM42_NTZ/non_secure/portasm.s
+        IAR/ARM_CM42_NTZ/non_secure/mpu_wrappers_v2_asm.S
         ThirdParty/GCC/ARM_TFM/os_wrapper_freertos.c>
 
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM52_NONSECURE>:
@@ -568,6 +590,28 @@ add_library(freertos_kernel_port OBJECT
         IAR/ARM_CM52_NTZ/non_secure/port.c
         IAR/ARM_CM52_NTZ/non_secure/portasm.s
         IAR/ARM_CM52_NTZ/non_secure/mpu_wrappers_v2_asm.S
+        ThirdParty/GCC/ARM_TFM/os_wrapper_freertos.c>
+
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_NONSECURE>:
+        IAR/ARM_CM55/non_secure/port.c
+        IAR/ARM_CM55/non_secure/portasm.s
+        IAR/ARM_CM55/non_secure/mpu_wrappers_v2_asm.S>
+
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_SECURE>:
+        IAR/ARM_CM55/secure/secure_context_port_asm.s
+        IAR/ARM_CM55/secure/secure_context.c
+        IAR/ARM_CM55/secure/secure_heap.c
+        IAR/ARM_CM55/secure/secure_init.c>
+
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_NTZ_NONSECURE>:
+        IAR/ARM_CM55_NTZ/non_secure/port.c
+        IAR/ARM_CM55_NTZ/non_secure/portasm.s
+        IAR/ARM_CM55_NTZ/non_secure/mpu_wrappers_v2_asm.S>
+
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_TFM>:
+        IAR/ARM_CM55_NTZ/non_secure/port.c
+        IAR/ARM_CM55_NTZ/non_secure/portasm.s
+        IAR/ARM_CM55_NTZ/non_secure/mpu_wrappers_v2_asm.S
         ThirdParty/GCC/ARM_TFM/os_wrapper_freertos.c>
 
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM85_NONSECURE>:
@@ -864,13 +908,13 @@ if( FREERTOS_PORT MATCHES "GCC_ARM_CM(3|4)_MPU" OR
     FREERTOS_PORT STREQUAL "IAR_ARM_CM4F_MPU" OR
     FREERTOS_PORT STREQUAL "RVDS_ARM_CM4_MPU" OR
     FREERTOS_PORT STREQUAL "GCC_ARM_CRX_MPU" OR
-    FREERTOS_PORT MATCHES "GCC_ARM_(CM23|CM33|CM52|CM55|CM85|STAR_MC3)_NTZ_NONSECURE" OR
-    FREERTOS_PORT MATCHES "GCC_ARM_(CM23|CM33|CM52|CM55|CM85|STAR_MC3)_NONSECURE" OR
-    FREERTOS_PORT MATCHES "GCC_ARM_(CM33|CM52|CM55|CM85|STAR_MC3)_TFM" OR
+    FREERTOS_PORT MATCHES "GCC_ARM_(CM23|CM33|CM42|CM52|CM55|CM85|STAR_MC3)_NTZ_NONSECURE" OR
+    FREERTOS_PORT MATCHES "GCC_ARM_(CM23|CM33|CM42|CM52|CM55|CM85|STAR_MC3)_NONSECURE" OR
+    FREERTOS_PORT MATCHES "GCC_ARM_(CM33|CM42|CM52|CM55|CM85|STAR_MC3)_TFM" OR
     FREERTOS_PORT MATCHES "GCC_ARM_CR82" OR
-    FREERTOS_PORT MATCHES "IAR_ARM_(CM23|CM33|CM52|CM55|CM85|STAR_MC3)_NTZ_NONSECURE" OR
-    FREERTOS_PORT MATCHES "IAR_ARM_(CM23|CM33|CM52|CM55|CM85|STAR_MC3)_NONSECURE" OR
-    FREERTOS_PORT MATCHES "IAR_ARM_(CM33|CM52|CM55|CM85|STAR_MC3)_TFM"
+    FREERTOS_PORT MATCHES "IAR_ARM_(CM23|CM33|CM42|CM52|CM55|CM85|STAR_MC3)_NTZ_NONSECURE" OR
+    FREERTOS_PORT MATCHES "IAR_ARM_(CM23|CM33|CM42|CM52|CM55|CM85|STAR_MC3)_NONSECURE" OR
+    FREERTOS_PORT MATCHES "IAR_ARM_(CM33|CM42|CM52|CM55|CM85|STAR_MC3)_TFM"
 )
     target_sources(freertos_kernel_port PRIVATE
         Common/mpu_wrappers.c
@@ -884,7 +928,7 @@ if (DEFINED FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG )
         message(FATAL_ERROR "ARMv8.1-M PACBTI support in the kernel is not yet enabled for GNU toolchain due to known issues.")
     endif()
 
-    if(FREERTOS_PORT MATCHES ".*ARM_(CM52|CM85|STAR_MC3)")
+    if(FREERTOS_PORT MATCHES ".*ARM_(CM42|CM52|CM85|STAR_MC3)")
         if(FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG STREQUAL "ARM_V_8_1_M_PACBTI_CONFIG_STANDARD")
             target_compile_options(freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},ARMClang>:-mbranch-protection=standard>)
             target_compile_options(freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},IAR>:$<$<COMPILE_LANGUAGE:C,CXX>:--branch_protection=bti+pac-ret>>)
@@ -971,7 +1015,7 @@ if (DEFINED FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG )
             )
         endif()
     else()
-        message(FATAL_ERROR "FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG option is currently only supported on ARM Cortex-M85|M52 and Arm China STAR-MC3 FreeRTOS ports.")
+        message(FATAL_ERROR "FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG option is currently only supported on ARM Cortex-M85|M52|M42 and Arm China STAR-MC3 FreeRTOS ports.")
     endif()
 endif()
 
@@ -1044,15 +1088,20 @@ target_include_directories(freertos_kernel_port_headers INTERFACE
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM35P_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM35P_NTZ/non_secure>
 
     # ARMv8.1-M ports for GCC
-    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM55/non_secure>
-    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_SECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM55/secure>
-    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM55_NTZ/non_secure>
-    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_TFM>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM55_NTZ/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM42_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM42/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM42_SECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM42/secure>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM42_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM42_NTZ/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM42_TFM>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM42_NTZ/non_secure>
 
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM52_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM52/non_secure>
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM52_SECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM52/secure>
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM52_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM52_NTZ/non_secure>
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM52_TFM>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM52_NTZ/non_secure>
+
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM55/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_SECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM55/secure>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM55_NTZ/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM55_TFM>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM55_NTZ/non_secure>
 
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM85_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM85/non_secure>
     $<$<STREQUAL:${FREERTOS_PORT},GCC_ARM_CM85_SECURE>:${CMAKE_CURRENT_LIST_DIR}/GCC/ARM_CM85/secure>
@@ -1189,15 +1238,20 @@ target_include_directories(freertos_kernel_port_headers INTERFACE
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM35P_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM35P_NTZ/non_secure>
 
     # ARMv8.1-M ports for IAR EWARM
-    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM55/non_secure>
-    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_SECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM55/secure>
-    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM55_NTZ/non_secure>
-    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_TFM>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM55_NTZ/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM42_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM42/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM42_SECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM42/secure>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM42_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM42_NTZ/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM42_TFM>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM42_NTZ/non_secure>
 
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM52_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM52/non_secure>
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM52_SECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM52/secure>
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM52_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM52_NTZ/non_secure>
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM52_TFM>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM52_NTZ/non_secure>
+
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM55/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_SECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM55/secure>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_NTZ_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM55_NTZ/non_secure>
+    $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM55_TFM>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM55_NTZ/non_secure>
 
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM85_NONSECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM85/non_secure>
     $<$<STREQUAL:${FREERTOS_PORT},IAR_ARM_CM85_SECURE>:${CMAKE_CURRENT_LIST_DIR}/IAR/ARM_CM85/secure>

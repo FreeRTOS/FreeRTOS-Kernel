@@ -113,6 +113,7 @@ KERNEL_ARM_COLLAB_FILES_PATTERNS = [
     r'.*portable/.*/ARM_CM23*',
     r'.*portable/.*/ARM_CM33*',
     r'.*portable/.*/ARM_CM35*',
+    r'.*portable/.*/ARM_CM42*',
     r'.*portable/.*/ARM_CM52*',
     r'.*portable/.*/ARM_CM55*',
     r'.*portable/.*/ARM_CM85*',
