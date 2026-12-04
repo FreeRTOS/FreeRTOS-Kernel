@@ -558,7 +558,7 @@ typedef enum
  * The parameter macros used in MemoryRegion_t.ulParameters are port specific.
  * Some ports, including the Cortex-M3/4 MPU ports, use the portMPU_REGION_*
  * values shown below.
- * ARMv8-M MPU ports, such as CM23, CM33, CM52, CM55, CM85 and STAR_MC3, use
+ * ARMv8-M MPU ports, such as CM23, CM33, CM42, CM52, CM55, CM85 and STAR_MC3, use
  * the tskMPU_REGION_* values defined in this header; the port translates them
  * into MPU register settings. Check the selected port's headers before selecting
  * the region parameter macros.
@@ -657,7 +657,7 @@ typedef enum
  * The parameter macros used in MemoryRegion_t.ulParameters are port specific.
  * Some ports, including the Cortex-M3/4 MPU ports, use the portMPU_REGION_*
  * values shown below.
- * ARMv8-M MPU ports, such as CM23, CM33, CM52, CM55, CM85 and STAR_MC3, use
+ * ARMv8-M MPU ports, such as CM23, CM33, CM42, CM52, CM55, CM85 and STAR_MC3, use
  * the tskMPU_REGION_* values defined in this header; the port translates them
  * into MPU register settings. Check the selected port's headers before selecting
  * the region parameter macros.
@@ -754,7 +754,7 @@ typedef enum
  * The parameter macros used in MemoryRegion_t.ulParameters are port specific.
  * Some ports, including the Cortex-M3/4 MPU ports, use the portMPU_REGION_*
  * values shown below.
- * ARMv8-M MPU ports, such as CM23, CM33, CM52, CM55, CM85 and STAR_MC3, use
+ * ARMv8-M MPU ports, such as CM23, CM33, CM42, CM52, CM55, CM85 and STAR_MC3, use
  * the tskMPU_REGION_* values defined in this header; the port translates them
  * into MPU register settings. Check the selected port's headers before selecting
  * the region parameter macros.
