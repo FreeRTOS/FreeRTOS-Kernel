@@ -333,6 +333,12 @@ store_x t0, 1 * portWORD_SIZE( sp )
 
 portasmSAVE_ADDITIONAL_REGISTERS /* Defined in freertos_risc_v_chip_specific_extensions.h to save any registers unique to the RISC-V implementation. */
 
+#if( ( configENABLE_FPU == 1 ) || ( configENABLE_VPU == 1 ) )
+    /* portasmSAVE_ADDITIONAL_REGISTERS may use t0 (the Pulpino one does), so
+     * read mstatus again before using it to mark the FPU/VPU as clean. */
+    csrr t0, mstatus
+#endif
+
 #if( configENABLE_FPU == 1 )
     /* Mark the FPU as clean, if it was dirty and we saved FPU registers. */
     srl t1, t0, MSTATUS_FS_OFFSET
