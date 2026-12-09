@@ -399,14 +399,15 @@ csrw mepc, t0
 /* Defined in freertos_risc_v_chip_specific_extensions.h to restore any registers unique to the RISC-V implementation. */
 portasmRESTORE_ADDITIONAL_REGISTERS
 
-/* Restore mstatus register. It is important to use t3 (and not t0) here as t3
+/* Restore mstatus register. It is important to use a0 (and not t0) here as a0
  * is not clobbered by portcontextRESTORE_VPU_CONTEXT and
- * portcontextRESTORE_FPU_CONTEXT. */
-load_x t3, 1 * portWORD_SIZE( sp )
-csrw mstatus, t3
+ * portcontextRESTORE_FPU_CONTEXT. a0 is restored from the stack below, and,
+ * unlike t3, it is also available on RV32E. */
+load_x a0, 1 * portWORD_SIZE( sp )
+csrw mstatus, a0
 
 #if( configENABLE_VPU == 1 )
-    srl t1, t3, MSTATUS_VS_OFFSET
+    srl t1, a0, MSTATUS_VS_OFFSET
     andi t1, t1, 3
     addi t2, x0, 3
     bne t1, t2, 5f /* If VPU status is not dirty, do not restore VPU registers. */
@@ -416,7 +417,7 @@ csrw mstatus, t3
 #endif /* ifdef portasmSTORE_VPU_CONTEXT */
 
 #if( configENABLE_FPU == 1 )
-    srl t1, t3, MSTATUS_FS_OFFSET
+    srl t1, a0, MSTATUS_FS_OFFSET
     andi t1, t1, 3
     addi t2, x0, 3
     bne t1, t2, 6f /* If FPU status is not dirty, do not restore FPU registers. */
