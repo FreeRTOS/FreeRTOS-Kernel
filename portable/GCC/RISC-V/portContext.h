@@ -208,6 +208,10 @@ addi sp, sp, ( portFPU_CONTEXT_SIZE )
 /* Un-reserve the space reserved for mstatus and epc. */
 add sp, sp, ( 2 * portWORD_SIZE )
 
+/* Whole register stores start at element vstart and reset vstart to zero,
+ * so read vstart and clear it before storing the vector registers. */
+csrrw t1, vstart, x0
+
 csrr t0, vlenb /* t0 = vlenb. vlenb is the length of each vector register in bytes. */
 slli t0, t0, 3 /* t0 = vlenb * 8. t0 now contains the space required to store 8 vector registers. */
 neg  t0, t0
@@ -224,8 +228,7 @@ vs8r.v  v0, (sp)    /* Store v0-v7. */
 
 /* Store the VPU CSRs. */
 addi    sp, sp, -( 4 * portWORD_SIZE )
-csrr    t0, vstart
-store_x t0, 0 * portWORD_SIZE( sp )
+store_x t1, 0 * portWORD_SIZE( sp ) /* vstart, read above. */
 csrr    t0, vcsr
 store_x t0, 1 * portWORD_SIZE( sp )
 csrr    t0, vl
@@ -242,9 +245,9 @@ add sp, sp, -( 2 * portWORD_SIZE )
 /* Un-reserve the space reserved for mstatus and epc. */
 add sp, sp, ( 2 * portWORD_SIZE )
 
-/* Restore the VPU CSRs. */
-load_x  t0, 0  * portWORD_SIZE( sp )
-csrw    vstart, t0
+/* Restore the VPU CSRs. vstart is restored last because vsetvl and the
+ * whole register loads below reset it to zero. */
+load_x  t2, 0  * portWORD_SIZE( sp )
 load_x  t0, 1 * portWORD_SIZE( sp )
 csrw    vcsr, t0
 load_x  t0, 2 * portWORD_SIZE( sp )
@@ -264,6 +267,8 @@ vl8r.v  v16, (sp)   /* Restore v16-v23. */
 add     sp, sp, t0
 vl8r.v  v24, (sp)   /* Restore v23-v31. */
 add     sp, sp, t0
+
+csrw    vstart, t2  /* No vector instruction may run between here and mret. */
 
 /* Re-reserve the space for mstatus and epc. */
 add sp, sp, -( 2 * portWORD_SIZE )
