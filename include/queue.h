@@ -1851,9 +1851,16 @@ BaseType_t xQueueGiveMutexRecursive( QueueHandle_t xMutex ) PRIVILEGED_FUNCTION;
 #endif
 
 /* Not public API functions. */
-void vQueueWaitForMessageRestricted( QueueHandle_t xQueue,
-                                     TickType_t xTicksToWait,
-                                     const BaseType_t xWaitIndefinitely ) PRIVILEGED_FUNCTION;
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+    void vQueueWaitForMessageRestrictedFromTime( QueueHandle_t xQueue,
+                                                 const TickType_t xTimeNow,
+                                                 TickType_t xTicksToWait,
+                                                 const BaseType_t xWaitIndefinitely ) PRIVILEGED_FUNCTION;
+#else
+    void vQueueWaitForMessageRestricted( QueueHandle_t xQueue,
+                                         TickType_t xTicksToWait,
+                                         const BaseType_t xWaitIndefinitely ) PRIVILEGED_FUNCTION;
+#endif
 BaseType_t xQueueGenericReset( QueueHandle_t xQueue,
                                BaseType_t xNewQueue ) PRIVILEGED_FUNCTION;
 

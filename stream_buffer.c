@@ -58,6 +58,37 @@
         #error INCLUDE_xTaskGetCurrentTaskHandle must be set to 1 to build stream_buffer.c
     #endif
 
+
+/*
+ * Macros to mark the start and end of a critical code region.
+ */
+    #if ( portUSING_GRANULAR_LOCKS == 1 )
+        #define sbENTER_CRITICAL( pxStreamBuffer )                                      taskDATA_GROUP_ENTER_CRITICAL( &( ( pxStreamBuffer )->xTaskSpinlock ), &( ( pxStreamBuffer )->xISRSpinlock ) )
+        #define sbENTER_CRITICAL_FROM_ISR( pxStreamBuffer, puxSavedInterruptStatus )    taskDATA_GROUP_ENTER_CRITICAL_FROM_ISR( &( ( pxStreamBuffer )->xISRSpinlock ), puxSavedInterruptStatus )
+        #define sbEXIT_CRITICAL( pxStreamBuffer )                                       taskDATA_GROUP_EXIT_CRITICAL( &( ( pxStreamBuffer )->xTaskSpinlock ), &( ( pxStreamBuffer )->xISRSpinlock ) )
+        #define sbEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, pxStreamBuffer )      taskDATA_GROUP_EXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, &( ( pxStreamBuffer )->xISRSpinlock ) )
+    #else /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+        #define sbENTER_CRITICAL( pxStreamBuffer )                                      taskENTER_CRITICAL()
+        #define sbENTER_CRITICAL_FROM_ISR( pxStreamBuffer, puxSavedInterruptStatus )    do { *( puxSavedInterruptStatus ) = taskENTER_CRITICAL_FROM_ISR(); } while( 0 )
+        #define sbEXIT_CRITICAL( pxStreamBuffer )                                       taskEXIT_CRITICAL()
+        #define sbEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, pxStreamBuffer )      taskEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus )
+    #endif /* #if ( portUSING_GRANULAR_LOCKS == 1 ) */
+
+/*
+ * Macro used to lock and unlock a stream buffer. With granular locks the lock
+ * holds the xTaskSpinlock of the stream buffer, so other tasks that access the
+ * stream buffer wait. The FromISR functions take only the xISRSpinlock, so the
+ * lock does not exclude them. Without granular locks the lock suspends the
+ * scheduler.
+ */
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #define sbLOCK( pxStreamBuffer )      taskDATA_GROUP_LOCK( &( ( pxStreamBuffer )->xTaskSpinlock ) )
+        #define sbUNLOCK( pxStreamBuffer )    taskDATA_GROUP_UNLOCK( &( ( pxStreamBuffer )->xTaskSpinlock ) )
+    #else /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+        #define sbLOCK( pxStreamBuffer )      vTaskSuspendAll()
+        #define sbUNLOCK( pxStreamBuffer )    ( void ) xTaskResumeAll()
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+
 /* If the user has not provided application specific Rx notification macros,
  * or #defined the notification macros away, then provide default implementations
  * that uses task notifications. */
@@ -65,7 +96,7 @@
         #define sbRECEIVE_COMPLETED( pxStreamBuffer )                                 \
             do                                                                                \
             {                                                                                 \
-                vTaskSuspendAll();                                                            \
+                sbLOCK( pxStreamBuffer );                                                     \
                 {                                                                             \
                     if( ( pxStreamBuffer )->xTaskWaitingToSend != NULL )                      \
                     {                                                                         \
@@ -76,7 +107,7 @@
                         ( pxStreamBuffer )->xTaskWaitingToSend = NULL;                        \
                     }                                                                         \
                 }                                                                             \
-                ( void ) xTaskResumeAll();                                                    \
+                sbUNLOCK( pxStreamBuffer );                                                   \
             } while( 0 )
     #endif /* sbRECEIVE_COMPLETED */
 
@@ -105,7 +136,7 @@
             do {                                                                                     \
                 UBaseType_t uxSavedInterruptStatus;                                                  \
                                                                                              \
-                uxSavedInterruptStatus = taskENTER_CRITICAL_FROM_ISR();                              \
+                sbENTER_CRITICAL_FROM_ISR( pxStreamBuffer, &uxSavedInterruptStatus );                \
                 {                                                                                    \
                     if( ( pxStreamBuffer )->xTaskWaitingToSend != NULL )                             \
                     {                                                                                \
@@ -117,7 +148,7 @@
                         ( pxStreamBuffer )->xTaskWaitingToSend = NULL;                               \
                     }                                                                                \
                 }                                                                                    \
-                taskEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );                                \
+                sbEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, pxStreamBuffer );                  \
             } while( 0 )
     #endif /* sbRECEIVE_COMPLETED_FROM_ISR */
 
@@ -145,7 +176,7 @@
  */
     #ifndef sbSEND_COMPLETED
         #define sbSEND_COMPLETED( pxStreamBuffer )                                  \
-            vTaskSuspendAll();                                                              \
+            sbLOCK( pxStreamBuffer );                                                       \
             {                                                                               \
                 if( ( pxStreamBuffer )->xTaskWaitingToReceive != NULL )                     \
                 {                                                                           \
@@ -156,7 +187,7 @@
                     ( pxStreamBuffer )->xTaskWaitingToReceive = NULL;                       \
                 }                                                                           \
             }                                                                               \
-            ( void ) xTaskResumeAll()
+            sbUNLOCK( pxStreamBuffer )
     #endif /* sbSEND_COMPLETED */
 
 /* If user has provided a per-instance send completed callback, then
@@ -184,7 +215,7 @@
             do {                                                                                       \
                 UBaseType_t uxSavedInterruptStatus;                                                    \
                                                                                                \
-                uxSavedInterruptStatus = taskENTER_CRITICAL_FROM_ISR();                                \
+                sbENTER_CRITICAL_FROM_ISR( pxStreamBuffer, &uxSavedInterruptStatus );                  \
                 {                                                                                      \
                     if( ( pxStreamBuffer )->xTaskWaitingToReceive != NULL )                            \
                     {                                                                                  \
@@ -196,7 +227,7 @@
                         ( pxStreamBuffer )->xTaskWaitingToReceive = NULL;                              \
                     }                                                                                  \
                 }                                                                                      \
-                taskEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );                                  \
+                sbEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, pxStreamBuffer );                    \
             } while( 0 )
     #endif /* sbSEND_COMPLETE_FROM_ISR */
 
@@ -249,6 +280,12 @@
             StreamBufferCallbackFunction_t pxReceiveCompletedCallback; /* Optional callback called on receive complete.  sbRECEIVE_COMPLETED is called if this is NULL. */
         #endif
         UBaseType_t uxNotificationIndex;                               /* The index we are using for notification, by default tskDEFAULT_INDEX_TO_NOTIFY. */
+        #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+            /* The spinlocks stay the last members, because a reset clears the
+             * structure only up to them. */
+            portSPINLOCK_TYPE xTaskSpinlock;
+            portSPINLOCK_TYPE xISRSpinlock;
+        #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
     } StreamBuffer_t;
 
 /*
@@ -336,6 +373,7 @@
                                               StreamBufferCallbackFunction_t pxReceiveCompletedCallback ) PRIVILEGED_FUNCTION;
 
 /*-----------------------------------------------------------*/
+
     #if ( configSUPPORT_DYNAMIC_ALLOCATION == 1 )
         StreamBufferHandle_t xStreamBufferGenericCreate( size_t xBufferSizeBytes,
                                                          size_t xTriggerLevelBytes,
@@ -413,6 +451,13 @@
                                               ucFlags,
                                               pxSendCompletedCallback,
                                               pxReceiveCompletedCallback );
+
+                #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                    {
+                        portINIT_SPINLOCK( &( ( ( StreamBuffer_t * ) pvAllocatedMemory )->xTaskSpinlock ) );
+                        portINIT_SPINLOCK( &( ( ( StreamBuffer_t * ) pvAllocatedMemory )->xISRSpinlock ) );
+                    }
+                #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
                 traceSTREAM_BUFFER_CREATE( ( ( StreamBuffer_t * ) pvAllocatedMemory ), xStreamBufferType );
             }
@@ -507,6 +552,13 @@
                 /* Remember this was statically allocated in case it is ever deleted
                  * again. */
                 pxStreamBuffer->ucFlags |= sbFLAGS_IS_STATICALLY_ALLOCATED;
+
+                #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                    {
+                        portINIT_SPINLOCK( &( pxStreamBuffer->xTaskSpinlock ) );
+                        portINIT_SPINLOCK( &( pxStreamBuffer->xISRSpinlock ) );
+                    }
+                #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 
                 traceSTREAM_BUFFER_CREATE( pxStreamBuffer, xStreamBufferType );
 
@@ -623,7 +675,7 @@
         #endif
 
         /* Can only reset a message buffer if there are no tasks blocked on it. */
-        taskENTER_CRITICAL();
+        sbENTER_CRITICAL( pxStreamBuffer );
         {
             if( ( pxStreamBuffer->xTaskWaitingToReceive == NULL ) && ( pxStreamBuffer->xTaskWaitingToSend == NULL ) )
             {
@@ -653,7 +705,7 @@
                 xReturn = pdPASS;
             }
         }
-        taskEXIT_CRITICAL();
+        sbEXIT_CRITICAL( pxStreamBuffer );
 
         traceRETURN_xStreamBufferReset( xReturn );
 
@@ -688,7 +740,7 @@
         /* MISRA Ref 4.7.1 [Return value shall be checked] */
         /* More details at: https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/main/MISRA.md#dir-47 */
         /* coverity[misra_c_2012_directive_4_7_violation] */
-        uxSavedInterruptStatus = taskENTER_CRITICAL_FROM_ISR();
+        sbENTER_CRITICAL_FROM_ISR( pxStreamBuffer, &uxSavedInterruptStatus );
         {
             if( ( pxStreamBuffer->xTaskWaitingToReceive == NULL ) && ( pxStreamBuffer->xTaskWaitingToSend == NULL ) )
             {
@@ -718,7 +770,7 @@
                 xReturn = pdPASS;
             }
         }
-        taskEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );
+        sbEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, pxStreamBuffer );
 
         traceRETURN_xStreamBufferResetFromISR( xReturn );
 
@@ -881,14 +933,18 @@
             {
                 /* Wait until the required number of bytes are free in the message
                  * buffer. */
-                taskENTER_CRITICAL();
+                sbENTER_CRITICAL( pxStreamBuffer );
                 {
                     xSpace = xStreamBufferSpacesAvailable( pxStreamBuffer );
 
                     if( xSpace < xRequiredSpace )
                     {
                         /* Clear notification state as going to wait for space. */
-                        ( void ) xTaskNotifyStateClearIndexed( NULL, pxStreamBuffer->uxNotificationIndex );
+                        #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                            ( void ) xTaskInternalNotifyStateClear( pxStreamBuffer->uxNotificationIndex );
+                        #else
+                            ( void ) xTaskNotifyStateClearIndexed( NULL, pxStreamBuffer->uxNotificationIndex );
+                        #endif
 
                         /* Should only be one writer. */
                         configASSERT( pxStreamBuffer->xTaskWaitingToSend == NULL );
@@ -896,15 +952,19 @@
                     }
                     else
                     {
-                        taskEXIT_CRITICAL();
+                        sbEXIT_CRITICAL( pxStreamBuffer );
                         break;
                     }
                 }
-                taskEXIT_CRITICAL();
+                sbEXIT_CRITICAL( pxStreamBuffer );
 
                 traceBLOCKING_ON_STREAM_BUFFER_SEND( xStreamBuffer );
                 ( void ) xTaskNotifyWaitIndexed( pxStreamBuffer->uxNotificationIndex, ( uint32_t ) 0, ( uint32_t ) 0, NULL, xTicksToWait );
-                pxStreamBuffer->xTaskWaitingToSend = NULL;
+                sbENTER_CRITICAL( pxStreamBuffer );
+                {
+                    pxStreamBuffer->xTaskWaitingToSend = NULL;
+                }
+                sbEXIT_CRITICAL( pxStreamBuffer );
             } while( xTaskCheckForTimeOut( &xTimeOut, &xTicksToWait ) == pdFALSE );
         }
         else
@@ -1099,7 +1159,7 @@
         {
             /* Checking if there is data and clearing the notification state must be
              * performed atomically. */
-            taskENTER_CRITICAL();
+            sbENTER_CRITICAL( pxStreamBuffer );
             {
                 xBytesAvailable = prvBytesInBuffer( pxStreamBuffer );
 
@@ -1113,7 +1173,11 @@
                 if( xBytesAvailable <= xBytesToStoreMessageLength )
                 {
                     /* Clear notification state as going to wait for data. */
-                    ( void ) xTaskNotifyStateClearIndexed( NULL, pxStreamBuffer->uxNotificationIndex );
+                    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+                        ( void ) xTaskInternalNotifyStateClear( pxStreamBuffer->uxNotificationIndex );
+                    #else
+                        ( void ) xTaskNotifyStateClearIndexed( NULL, pxStreamBuffer->uxNotificationIndex );
+                    #endif
 
                     /* Should only be one reader. */
                     configASSERT( pxStreamBuffer->xTaskWaitingToReceive == NULL );
@@ -1124,14 +1188,18 @@
                     mtCOVERAGE_TEST_MARKER();
                 }
             }
-            taskEXIT_CRITICAL();
+            sbEXIT_CRITICAL( pxStreamBuffer );
 
             if( xBytesAvailable <= xBytesToStoreMessageLength )
             {
                 /* Wait for data to be available. */
                 traceBLOCKING_ON_STREAM_BUFFER_RECEIVE( xStreamBuffer );
                 ( void ) xTaskNotifyWaitIndexed( pxStreamBuffer->uxNotificationIndex, ( uint32_t ) 0, ( uint32_t ) 0, NULL, xTicksToWait );
-                pxStreamBuffer->xTaskWaitingToReceive = NULL;
+                sbENTER_CRITICAL( pxStreamBuffer );
+                {
+                    pxStreamBuffer->xTaskWaitingToReceive = NULL;
+                }
+                sbEXIT_CRITICAL( pxStreamBuffer );
 
                 /* Recheck the data available after blocking. */
                 xBytesAvailable = prvBytesInBuffer( pxStreamBuffer );
@@ -1421,7 +1489,7 @@
         /* MISRA Ref 4.7.1 [Return value shall be checked] */
         /* More details at: https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/main/MISRA.md#dir-47 */
         /* coverity[misra_c_2012_directive_4_7_violation] */
-        uxSavedInterruptStatus = taskENTER_CRITICAL_FROM_ISR();
+        sbENTER_CRITICAL_FROM_ISR( pxStreamBuffer, &uxSavedInterruptStatus );
         {
             if( ( pxStreamBuffer )->xTaskWaitingToReceive != NULL )
             {
@@ -1438,7 +1506,7 @@
                 xReturn = pdFALSE;
             }
         }
-        taskEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );
+        sbEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, pxStreamBuffer );
 
         traceRETURN_xStreamBufferSendCompletedFromISR( xReturn );
 
@@ -1460,7 +1528,7 @@
         /* MISRA Ref 4.7.1 [Return value shall be checked] */
         /* More details at: https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/main/MISRA.md#dir-47 */
         /* coverity[misra_c_2012_directive_4_7_violation] */
-        uxSavedInterruptStatus = taskENTER_CRITICAL_FROM_ISR();
+        sbENTER_CRITICAL_FROM_ISR( pxStreamBuffer, &uxSavedInterruptStatus );
         {
             if( ( pxStreamBuffer )->xTaskWaitingToSend != NULL )
             {
@@ -1477,7 +1545,7 @@
                 xReturn = pdFALSE;
             }
         }
-        taskEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );
+        sbEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus, pxStreamBuffer );
 
         traceRETURN_xStreamBufferReceiveCompletedFromISR( xReturn );
 
@@ -1646,12 +1714,24 @@
             }
         #endif
 
-        ( void ) memset( ( void * ) pxStreamBuffer, 0x00, sizeof( StreamBuffer_t ) );
+        #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+            {
+                /* The spinlocks are the last members. They are left as they are,
+                 * because a reset runs while another core can take or release them.
+                 * portINIT_SPINLOCK() sets them when the stream buffer is created. */
+                ( void ) memset( ( void * ) pxStreamBuffer, 0x00, offsetof( StreamBuffer_t, xTaskSpinlock ) );
+            }
+        #else
+            {
+                ( void ) memset( ( void * ) pxStreamBuffer, 0x00, sizeof( StreamBuffer_t ) );
+            }
+        #endif
         pxStreamBuffer->pucBuffer = pucBuffer;
         pxStreamBuffer->xLength = xBufferSizeBytes;
         pxStreamBuffer->xTriggerLevelBytes = xTriggerLevelBytes;
         pxStreamBuffer->ucFlags = ucFlags;
         pxStreamBuffer->uxNotificationIndex = tskDEFAULT_INDEX_TO_NOTIFY;
+
         #if ( configUSE_SB_COMPLETED_CALLBACK == 1 )
             {
                 pxStreamBuffer->pxSendCompletedCallback = pxSendCompletedCallback;
