@@ -695,19 +695,30 @@ void xPortSysTickHandler( void )
             if( ( portNVIC_SYSTICK_CTRL_REG & portNVIC_SYSTICK_COUNT_FLAG_BIT ) != 0 )
             {
                 uint32_t ulCalculatedLoadValue;
+                uint32_t ulCurrentValue = portNVIC_SYSTICK_CURRENT_VALUE_REG;
 
                 /* The tick interrupt ended the sleep (or is now pending), and
                  * a new tick period has started.  Reset portNVIC_SYSTICK_LOAD_REG
                  * with whatever remains of the new tick period. */
-                ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL ) - ( ulReloadValue - portNVIC_SYSTICK_CURRENT_VALUE_REG );
-
-                /* Don't allow a tiny value, or values that have somehow
-                 * underflowed because the post sleep hook did something
-                 * that took too long or because the SysTick current-value register
-                 * is zero. */
-                if( ( ulCalculatedLoadValue <= ulStoppedTimerCompensation ) || ( ulCalculatedLoadValue > ulTimerCountsForOneTick ) )
+                if( ulCurrentValue == 0UL )
                 {
-                    ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL );
+                    /* SysTick wrapped to 0 right before being stopped: 0 cycles
+                     * of the new tick have elapsed regardless of how short
+                     * ulReloadValue was, so reload a full tick period (matching
+                     * the exact-boundary reload on the early-wakeup path). */
+                    ulCalculatedLoadValue = ulTimerCountsForOneTick;
+                }
+                else
+                {
+                    ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL ) - ( ulReloadValue - ulCurrentValue );
+
+                    /* Don't allow a tiny value, or values that have somehow
+                     * underflowed because the post sleep hook did something
+                     * that took too long. */
+                    if( ( ulCalculatedLoadValue <= ulStoppedTimerCompensation ) || ( ulCalculatedLoadValue > ulTimerCountsForOneTick ) )
+                    {
+                        ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL );
+                    }
                 }
 
                 portNVIC_SYSTICK_LOAD_REG = ulCalculatedLoadValue;
