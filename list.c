@@ -151,14 +151,11 @@ void vListInsert( List_t * const pxList,
     listTEST_LIST_ITEM_INTEGRITY( pxNewListItem );
 
     /* Insert the new list item into the list, sorted in xItemValue order.
-     *
-     * If the list already contains a list item with the same item value then the
-     * new list item should be placed after it.  This ensures that TCBs which are
-     * stored in ready lists (all of which have the same xItemValue value) get a
-     * share of the CPU.  However, if the xItemValue is the same as the back marker
-     * the iteration loop below will not end.  Therefore the value is checked
-     * first, and the algorithm slightly modified if necessary. */
-    if( xValueOfInsertion == portMAX_DELAY )
+     * Append after equal values to preserve insertion order.  Checking the
+     * tail first avoids a full traversal for nondecreasing values.  This also
+     * handles portMAX_DELAY, which must not enter the forward search because
+     * it equals the end marker value. */
+    if( pxList->xListEnd.pxPrevious->xItemValue <= xValueOfInsertion )
     {
         pxIterator = pxList->xListEnd.pxPrevious;
     }
