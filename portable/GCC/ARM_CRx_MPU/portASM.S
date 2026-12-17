@@ -149,6 +149,10 @@
     LDM     LR, { R0-R14 }^
     ADD     LR, LR, #60 /* R0-R14 - Total 155 register, each 4 byte wide. */
 
+    /* Clear the exclusive monitor, so that an interrupted LDREX/STREX sequence
+     * of the restored task fails as expected. */
+    CLREX
+
     RFE     LR  /* Restore PC and CPSR from the context. */
 
 .endm
@@ -461,6 +465,9 @@ FreeRTOS_IRQ_Handler:
 exit_without_switch:
     POP     { R0-R3, R12 } /* Restore AAPCS callee saved registers. */
     CPS     #IRQ_MODE
+    /* Clear the exclusive monitor, so that an interrupted LDREX/STREX sequence
+     * of the interrupted task fails as expected. */
+    CLREX
     RFE     SP!
 
 switch_before_exit:
