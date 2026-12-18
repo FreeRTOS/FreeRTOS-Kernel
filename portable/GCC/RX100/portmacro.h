@@ -130,8 +130,21 @@ extern void vTaskExitCritical( void );
 /* As this port allows interrupt nesting... */
 uint32_t ulPortGetIPL( void ) __attribute__( ( naked ) );
 void vPortSetIPL( uint32_t ulNewIPL ) __attribute__( ( naked ) );
-#define portSET_INTERRUPT_MASK_FROM_ISR()                              ulPortGetIPL(); portDISABLE_INTERRUPTS()
-#define portCLEAR_INTERRUPT_MASK_FROM_ISR( uxSavedInterruptStatus )    vPortSetIPL( uxSavedInterruptStatus )
+
+static inline UBaseType_t uxPortSetInterruptMaskFromISR( void )
+{
+    UBaseType_t uxSavedIPL;
+
+    uxSavedIPL = ( UBaseType_t ) ulPortGetIPL();
+    portDISABLE_INTERRUPTS();
+
+    return uxSavedIPL;
+}
+
+#define portSET_INTERRUPT_MASK_FROM_ISR() \
+    uxPortSetInterruptMaskFromISR()
+#define portCLEAR_INTERRUPT_MASK_FROM_ISR( uxSavedInterruptStatus ) \
+    vPortSetIPL( ( uint32_t ) ( uxSavedInterruptStatus ) )
 
 /* Tickless idle/low power functionality. */
 #if configUSE_TICKLESS_IDLE == 1

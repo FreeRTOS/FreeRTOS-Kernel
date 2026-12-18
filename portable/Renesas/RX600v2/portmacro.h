@@ -130,8 +130,21 @@ extern void vTaskExitCritical( void );
 #define portEXIT_CRITICAL()     vTaskExitCritical()
 
 /* As this port allows interrupt nesting... */
-#define portSET_INTERRUPT_MASK_FROM_ISR() ( UBaseType_t ) get_ipl(); set_ipl( ( long ) configMAX_SYSCALL_INTERRUPT_PRIORITY )
-#define portCLEAR_INTERRUPT_MASK_FROM_ISR( uxSavedInterruptStatus ) set_ipl( ( long ) uxSavedInterruptStatus )
+static inline UBaseType_t uxPortSetInterruptMaskFromISR( void )
+{
+    UBaseType_t uxSavedIPL;
+
+    uxSavedIPL = ( UBaseType_t ) get_ipl();
+    set_ipl( ( signed long ) configMAX_SYSCALL_INTERRUPT_PRIORITY );
+
+    return uxSavedIPL;
+}
+
+#define portSET_INTERRUPT_MASK_FROM_ISR() \
+    uxPortSetInterruptMaskFromISR()
+
+#define portCLEAR_INTERRUPT_MASK_FROM_ISR( uxSavedInterruptStatus ) \
+    set_ipl( ( signed long ) ( uxSavedInterruptStatus ) )
 
 /*-----------------------------------------------------------*/
 
