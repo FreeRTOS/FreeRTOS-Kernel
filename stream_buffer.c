@@ -627,6 +627,8 @@
         {
             if( ( pxStreamBuffer->xTaskWaitingToReceive == NULL ) && ( pxStreamBuffer->xTaskWaitingToSend == NULL ) )
             {
+                const UBaseType_t uxNotificationIndex = pxStreamBuffer->uxNotificationIndex;
+
                 #if ( configUSE_SB_COMPLETED_CALLBACK == 1 )
                     {
                         pxSendCallback = pxStreamBuffer->pxSendCompletedCallback;
@@ -641,6 +643,8 @@
                                               pxStreamBuffer->ucFlags,
                                               pxSendCallback,
                                               pxReceiveCallback );
+
+                pxStreamBuffer->uxNotificationIndex = uxNotificationIndex;
 
                 #if ( configUSE_TRACE_FACILITY == 1 )
                     {
@@ -692,6 +696,8 @@
         {
             if( ( pxStreamBuffer->xTaskWaitingToReceive == NULL ) && ( pxStreamBuffer->xTaskWaitingToSend == NULL ) )
             {
+                const UBaseType_t uxNotificationIndex = pxStreamBuffer->uxNotificationIndex;
+
                 #if ( configUSE_SB_COMPLETED_CALLBACK == 1 )
                     {
                         pxSendCallback = pxStreamBuffer->pxSendCompletedCallback;
@@ -706,6 +712,8 @@
                                               pxStreamBuffer->ucFlags,
                                               pxSendCallback,
                                               pxReceiveCallback );
+
+                pxStreamBuffer->uxNotificationIndex = uxNotificationIndex;
 
                 #if ( configUSE_TRACE_FACILITY == 1 )
                     {
