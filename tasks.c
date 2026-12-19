@@ -8501,7 +8501,7 @@ TickType_t uxTaskResetEventItemValue( void )
             /* Return the notification as it was before the bits were cleared,
              * then clear the bit mask. */
             ulReturn = pxTCB->ulNotifiedValue[ uxIndexToClear ];
-            pxTCB->ulNotifiedValue[ uxIndexToClear ] &= ~ulBitsToClear;
+            pxTCB->ulNotifiedValue[ uxIndexToClear ] = ulReturn & ~ulBitsToClear;
         }
         taskEXIT_CRITICAL();
 
