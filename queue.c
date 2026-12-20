@@ -2437,16 +2437,17 @@ static BaseType_t prvCopyDataToQueue( Queue_t * const pxQueue,
     else
     {
         ( void ) memcpy( ( void * ) pxQueue->u.xQueue.pcReadFrom, pvItemToQueue, ( size_t ) pxQueue->uxItemSize );
-        pxQueue->u.xQueue.pcReadFrom -= pxQueue->uxItemSize;
 
-        if( pxQueue->u.xQueue.pcReadFrom < pxQueue->pcHead )
+        if( pxQueue->u.xQueue.pcReadFrom == pxQueue->pcHead )
         {
-            pxQueue->u.xQueue.pcReadFrom = ( pxQueue->u.xQueue.pcTail - pxQueue->uxItemSize );
+            pxQueue->u.xQueue.pcReadFrom = pxQueue->u.xQueue.pcTail;
         }
         else
         {
             mtCOVERAGE_TEST_MARKER();
         }
+
+        pxQueue->u.xQueue.pcReadFrom -= pxQueue->uxItemSize;
 
         if( xPosition == queueOVERWRITE )
         {
