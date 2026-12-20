@@ -1207,7 +1207,10 @@ BaseType_t xQueueGenericSendFromISR( QueueHandle_t xQueue,
         if( ( pxQueue->uxMessagesWaiting < pxQueue->uxLength ) || ( xCopyPosition == queueOVERWRITE ) )
         {
             const int8_t cTxLock = pxQueue->cTxLock;
-            const UBaseType_t uxPreviousMessagesWaiting = pxQueue->uxMessagesWaiting;
+
+            #if ( configUSE_QUEUE_SETS == 1 )
+                const UBaseType_t uxPreviousMessagesWaiting = pxQueue->uxMessagesWaiting;
+            #endif
 
             traceQUEUE_SEND_FROM_ISR( pxQueue );
 
@@ -1306,9 +1309,6 @@ BaseType_t xQueueGenericSendFromISR( QueueHandle_t xQueue,
                         {
                             mtCOVERAGE_TEST_MARKER();
                         }
-
-                        /* Not used in this path. */
-                        ( void ) uxPreviousMessagesWaiting;
                     }
                 #endif /* configUSE_QUEUE_SETS */
             }
