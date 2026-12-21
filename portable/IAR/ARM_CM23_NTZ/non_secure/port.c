@@ -745,15 +745,24 @@ void vPortConfigureInterruptPriorities( void ) PRIVILEGED_FUNCTION;
             {
                 uint32_t ulCalculatedLoadValue;
 
-                /* The tick interrupt ended the sleep (or is now pending), and
-                 * a new tick period has started.  Reset portNVIC_SYSTICK_LOAD_REG
-                 * with whatever remains of the new tick period. */
-                ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL ) - ( ulReloadValue - portNVIC_SYSTICK_CURRENT_VALUE_REG );
+                /* The tick interrupt ended the sleep (or is now pending), and a
+                 * new SysTick period has started.  Use the SysTick current-value
+                 * register to determine how many decrements remain in the new
+                 * period.  If we happened to stop SysTick on zero, then there are
+                 * ulReloadValue decrements left, not zero. */
+                ulSysTickDecrementsLeft = portNVIC_SYSTICK_CURRENT_VALUE_REG;
+                if( ulSysTickDecrementsLeft == 0 )
+                {
+                    ulSysTickDecrementsLeft = ulReloadValue;
+                }
+
+                /* Reset portNVIC_SYSTICK_LOAD_REG with whatever remains of the new
+                 * tick period. */
+                ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL ) - ( ulReloadValue - ulSysTickDecrementsLeft );
 
                 /* Don't allow a tiny value, or values that have somehow
                  * underflowed because the post sleep hook did something
-                 * that took too long or because the SysTick current-value register
-                 * is zero. */
+                 * that took too long. */
                 if( ( ulCalculatedLoadValue <= ulStoppedTimerCompensation ) || ( ulCalculatedLoadValue > ulTimerCountsForOneTick ) )
                 {
                     ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL );
