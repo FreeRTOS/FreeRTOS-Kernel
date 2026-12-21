@@ -179,7 +179,7 @@ extern UBaseType_t uxCriticalNestings[ configNUMBER_OF_CORES ];
         __asm volatile ( " cpsid i " ::: "memory" );              \
         ulState; } )
 
-#define portCLEAR_INTERRUPT_MASK( ulState )    __asm volatile ( "msr PRIMASK,%0" ::"r" ( ulState ) : )
+#define portCLEAR_INTERRUPT_MASK( ulState )    __asm volatile ( "msr PRIMASK,%0" ::"r" ( ulState ) : "memory" )
 
 extern uint32_t ulSetInterruptMaskFromISR( void ) __attribute__( ( naked ) );
 extern void vClearInterruptMaskFromISR( uint32_t ulMask )  __attribute__( ( naked ) );
