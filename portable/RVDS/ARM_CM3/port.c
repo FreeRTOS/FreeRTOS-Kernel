@@ -591,30 +591,28 @@ void xPortSysTickHandler( void )
             if( ( portNVIC_SYSTICK_CTRL_REG & portNVIC_SYSTICK_COUNT_FLAG_BIT ) != 0 )
             {
                 uint32_t ulCalculatedLoadValue;
-                uint32_t ulCurrentValue = portNVIC_SYSTICK_CURRENT_VALUE_REG;
 
-                /* The tick interrupt ended the sleep (or is now pending), and
-                 * a new tick period has started.  Reset portNVIC_SYSTICK_LOAD_REG
-                 * with whatever remains of the new tick period. */
-                if( ulCurrentValue == 0UL )
+                /* The tick interrupt ended the sleep (or is now pending), and a
+                 * new SysTick period has started.  Use the SysTick current-value
+                 * register to determine how many decrements remain in the new
+                 * period.  If we happened to stop SysTick on zero, then there are
+                 * ulReloadValue decrements left, not zero. */
+                ulSysTickDecrementsLeft = portNVIC_SYSTICK_CURRENT_VALUE_REG;
+                if( ulSysTickDecrementsLeft == 0 )
                 {
-                    /* SysTick wrapped to 0 right before being stopped: 0 cycles
-                     * of the new tick have elapsed regardless of how short
-                     * ulReloadValue was, so reload a full tick period (matching
-                     * the exact-boundary reload on the early-wakeup path). */
-                    ulCalculatedLoadValue = ulTimerCountsForOneTick;
+                    ulSysTickDecrementsLeft = ulReloadValue;
                 }
-                else
-                {
-                    ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL ) - ( ulReloadValue - ulCurrentValue );
 
-                    /* Don't allow a tiny value, or values that have somehow
-                     * underflowed because the post sleep hook did something
-                     * that took too long. */
-                    if( ( ulCalculatedLoadValue <= ulStoppedTimerCompensation ) || ( ulCalculatedLoadValue > ulTimerCountsForOneTick ) )
-                    {
-                        ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL );
-                    }
+                /* Reset portNVIC_SYSTICK_LOAD_REG with whatever remains of the new
+                 * tick period. */
+                ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL ) - ( ulReloadValue - ulSysTickDecrementsLeft );
+
+                /* Don't allow a tiny value, or values that have somehow
+                 * underflowed because the post sleep hook did something
+                 * that took too long. */
+                if( ( ulCalculatedLoadValue <= ulStoppedTimerCompensation ) || ( ulCalculatedLoadValue > ulTimerCountsForOneTick ) )
+                {
+                    ulCalculatedLoadValue = ( ulTimerCountsForOneTick - 1UL );
                 }
 
                 portNVIC_SYSTICK_LOAD_REG = ulCalculatedLoadValue;
