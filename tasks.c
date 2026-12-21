@@ -2560,6 +2560,9 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         List_t const * pxDelayedList;
         List_t const * pxOverflowedDelayedList;
         const TCB_t * const pxTCB = xTask;
+        #if ( ( INCLUDE_vTaskSuspend == 1 ) && ( configUSE_TASK_NOTIFICATIONS == 1 ) )
+            BaseType_t xTaskWaitingNotification = pdFALSE;
+        #endif
 
         traceENTER_eTaskGetState( xTask );
 
@@ -2580,6 +2583,22 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
                 pxEventList = listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) );
                 pxDelayedList = pxDelayedTaskList;
                 pxOverflowedDelayedList = pxOverflowDelayedTaskList;
+
+                #if ( ( INCLUDE_vTaskSuspend == 1 ) && ( configUSE_TASK_NOTIFICATIONS == 1 ) )
+                    if( ( pxStateList == &xSuspendedTaskList ) && ( pxEventList == NULL ) )
+                    {
+                        BaseType_t x;
+
+                        for( x = ( BaseType_t ) 0; x < ( BaseType_t ) configTASK_NOTIFICATION_ARRAY_ENTRIES; x++ )
+                        {
+                            if( pxTCB->ucNotifyState[ x ] == taskWAITING_NOTIFICATION )
+                            {
+                                xTaskWaitingNotification = pdTRUE;
+                                break;
+                            }
+                        }
+                    }
+                #endif /* if ( ( INCLUDE_vTaskSuspend == 1 ) && ( configUSE_TASK_NOTIFICATIONS == 1 ) ) */
             }
             taskEXIT_CRITICAL();
 
@@ -2603,26 +2622,22 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
                     /* The task being queried is referenced from the suspended
                      * list.  Is it genuinely suspended or is it blocked
                      * indefinitely? */
-                    if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) == NULL )
+                    if( pxEventList == NULL )
                     {
                         #if ( configUSE_TASK_NOTIFICATIONS == 1 )
                             {
-                                BaseType_t x;
-
                                 /* The task does not appear on the event list item of
-                                 * and of the RTOS objects, but could still be in the
+                                 * any of the RTOS objects, but could still be in the
                                  * blocked state if it is waiting on its notification
-                                 * rather than waiting on an object.  If not, is
+                                 * rather than waiting on an object.  If not, it is
                                  * suspended. */
-                                eReturn = eSuspended;
-
-                                for( x = ( BaseType_t ) 0; x < ( BaseType_t ) configTASK_NOTIFICATION_ARRAY_ENTRIES; x++ )
+                                if( xTaskWaitingNotification == pdTRUE )
                                 {
-                                    if( pxTCB->ucNotifyState[ x ] == taskWAITING_NOTIFICATION )
-                                    {
-                                        eReturn = eBlocked;
-                                        break;
-                                    }
+                                    eReturn = eBlocked;
+                                }
+                                else
+                                {
+                                    eReturn = eSuspended;
                                 }
                             }
                         #else /* if ( configUSE_TASK_NOTIFICATIONS == 1 ) */
