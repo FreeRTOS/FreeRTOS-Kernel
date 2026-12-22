@@ -51,6 +51,14 @@
 
 #include "freertos_risc_v_chip_specific_extensions.h"
 
+/* On chips with a core-local interrupt controller (CLIC), mcause also holds the
+ * previous privilege mode, interrupt enable and interrupt level.  Defining
+ * portasmHAS_CLIC to 1 masks those out, keeping the interrupt bit and the
+ * 12-bit exception code that the port compares mcause with. */
+#ifndef portasmHAS_CLIC
+    #define portasmHAS_CLIC    0
+#endif
+
 /* Only the standard core registers are stored by default.  Any additional
  * registers must be saved by the portasmSAVE_ADDITIONAL_REGISTERS and
  * portasmRESTORE_ADDITIONAL_REGISTERS macros - which can be defined in a chip
@@ -369,9 +377,22 @@ store_x sp, 0 ( t0 )             /* Write sp to first TCB member. */
    .endm
 /*-----------------------------------------------------------*/
 
+   .macro portcontextREAD_MCAUSE
+csrr a0, mcause
+#if ( portasmHAS_CLIC == 1 )
+    #if __riscv_xlen == 64
+        li t0, 0x8000000000000fff
+    #else
+        li t0, 0x80000fff
+    #endif
+    and a0, a0, t0
+#endif
+   .endm
+/*-----------------------------------------------------------*/
+
    .macro portcontextSAVE_EXCEPTION_CONTEXT
 portcontextSAVE_CONTEXT_INTERNAL
-csrr a0, mcause
+portcontextREAD_MCAUSE
 csrr a1, mepc
 addi a1, a1, 4          /* Synchronous so update exception return address to the instruction after the instruction that generated the exception. */
 store_x a1, 0 ( sp )    /* Save updated exception return address. */
@@ -381,7 +402,7 @@ load_x sp, xISRStackTop /* Switch to ISR stack. */
 
    .macro portcontextSAVE_INTERRUPT_CONTEXT
 portcontextSAVE_CONTEXT_INTERNAL
-csrr a0, mcause
+portcontextREAD_MCAUSE
 csrr a1, mepc
 store_x a1, 0 ( sp )    /* Asynchronous interrupt so save unmodified exception return address. */
 load_x sp, xISRStackTop /* Switch to ISR stack. */

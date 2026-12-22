@@ -353,7 +353,7 @@ exit_without_context_switch:
 freertos_risc_v_trap_handler:
     portcontextSAVE_CONTEXT_INTERNAL
 
-    csrr a0, mcause
+    portcontextREAD_MCAUSE
     csrr a1, mepc
 
     bge a0, x0, synchronous_exception
