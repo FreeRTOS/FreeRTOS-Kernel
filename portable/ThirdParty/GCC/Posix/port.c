@@ -111,7 +111,6 @@ static BaseType_t xSchedulerEnd = pdFALSE;
 static pthread_t hTimerTickThread;
 static bool xTimerTickThreadShouldRun;
 static uint64_t prvStartTimeNs;
-static uint64_t prvTicksCounted; /* ticks counted since prvStartTimeNs */
 static pthread_key_t xThreadKey = 0;
 /*-----------------------------------------------------------*/
 
@@ -463,7 +462,7 @@ static void * prvTimerTickHandler( void * arg )
 
     while( xTimerTickThreadShouldRun )
     {
-        struct timespec xNext;
+        struct timespec xDelay;
         uint64_t ullNowNs;
 
         /*
@@ -471,8 +470,9 @@ static void * prvTimerTickHandler( void * arg )
          * a relative sleep adds the latency of every wake-up to every
          * tick, which made the tick count lose 7-10 % against the wall
          * clock. A thread far behind (stopped in a debugger) starts
-         * again from now instead of signalling in a burst; the handler
-         * counts the ticks it owes anyway.
+         * again from now instead of signalling in a burst. The time left
+         * is worked out again before each nanosleep(), as macOS has no
+         * clock_nanosleep().
          */
         ullNextNs += ullTickNs;
         ullNowNs = prvGetTimeNs();
@@ -482,11 +482,12 @@ static void * prvTimerTickHandler( void * arg )
             ullNextNs = ullNowNs;
         }
 
-        xNext.tv_sec = ( time_t ) ( ullNextNs / 1000000000ULL );
-        xNext.tv_nsec = ( long ) ( ullNextNs % 1000000000ULL );
-
-        while( clock_nanosleep( CLOCK_MONOTONIC, TIMER_ABSTIME, &xNext, NULL ) == EINTR )
+        while( ullNowNs < ullNextNs )
         {
+            xDelay.tv_sec = ( time_t ) ( ( ullNextNs - ullNowNs ) / 1000000000ULL );
+            xDelay.tv_nsec = ( long ) ( ( ullNextNs - ullNowNs ) % 1000000000ULL );
+            ( void ) nanosleep( &xDelay, NULL );
+            ullNowNs = prvGetTimeNs();
         }
 
         /*
@@ -510,7 +511,6 @@ void prvSetupTimerInterrupt( void )
     xTimerTickThreadShouldRun = true;
     /* before the thread starts, which takes its first deadline from it */
     prvStartTimeNs = prvGetTimeNs();
-    prvTicksCounted = 0;
     pthread_create( &hTimerTickThread, NULL, prvTimerTickHandler, NULL );
 }
 /*-----------------------------------------------------------*/
@@ -528,25 +528,7 @@ static void vPortSystemTickHandler( int sig )
 
         pxThreadToSuspend = prvGetThreadFromTask( xTaskGetCurrentTaskHandle() );
 
-        /*
-         * Count every tick that is due by the monotonic clock, not one
-         * per signal: a signal sent while the last one is still pending
-         * is merged with it, and a late one is a tick lost for good.
-         */
-        uint64_t ullDue = ( prvGetTimeNs() - prvStartTimeNs ) / ( ( uint64_t ) portTICK_RATE_MICROSECONDS * 1000ULL );
-        BaseType_t xSwitchRequired = pdFALSE;
-
-        while( prvTicksCounted < ullDue )
-        {
-            prvTicksCounted++;
-
-            if( xTaskIncrementTick() != pdFALSE )
-            {
-                xSwitchRequired = pdTRUE;
-            }
-        }
-
-        if( xSwitchRequired != pdFALSE )
+        if( xTaskIncrementTick() != pdFALSE )
         {
             /* Select Next Task. */
             vTaskSwitchContext();
