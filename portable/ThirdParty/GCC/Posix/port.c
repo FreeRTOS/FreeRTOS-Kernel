@@ -567,7 +567,37 @@ void vPortCancelThread( void * pxTaskToDelete )
      */
     pthread_cancel( pxThreadToCancel->pthread );
     event_signal( pxThreadToCancel->ev );
-    pthread_join( pxThreadToCancel->pthread, NULL );
+
+    #ifdef __linux__
+    {
+        int iRet;
+
+        /*
+         * Joining frees the thread's stack under a lock inside the C library.
+         * A tick that switches this task out while it holds that lock would
+         * deadlock with a task that creates a thread, as that waits for the
+         * same lock with signals blocked. So join with signals blocked too, but
+         * wait for the thread to finish with signals enabled: it may itself need
+         * a lock held by a task that has been switched out.
+         */
+        for( ; ; )
+        {
+            vPortEnterCritical();
+            iRet = pthread_tryjoin_np( pxThreadToCancel->pthread, NULL );
+            vPortExitCritical();
+
+            if( iRet != EBUSY )
+            {
+                break;
+            }
+
+            usleep( 50 );
+        }
+    }
+    #else /* ifdef __linux__ */
+        pthread_join( pxThreadToCancel->pthread, NULL );
+    #endif /* ifdef __linux__ */
+
     event_delete( pxThreadToCancel->ev );
 }
 /*-----------------------------------------------------------*/
