@@ -457,15 +457,45 @@ static void * prvTimerTickHandler( void * arg )
 
     prvPortSetCurrentThreadName( "Scheduler timer" );
 
+    const uint64_t ullTickNs = ( uint64_t ) portTICK_RATE_MICROSECONDS * 1000ULL;
+    uint64_t ullNextNs = prvStartTimeNs;
+
     while( xTimerTickThreadShouldRun )
     {
+        struct timespec xDelay;
+        uint64_t ullNowNs;
+
+        /*
+         * Sleep until an absolute deadline rather than for one period:
+         * a relative sleep adds the latency of every wake-up to every
+         * tick, which made the tick count lose 7-10 % against the wall
+         * clock. A thread far behind (stopped in a debugger) starts
+         * again from now instead of signalling in a burst. The time left
+         * is worked out again before each nanosleep(), as macOS has no
+         * clock_nanosleep().
+         */
+        ullNextNs += ullTickNs;
+        ullNowNs = prvGetTimeNs();
+
+        if( ullNextNs + ullTickNs < ullNowNs )
+        {
+            ullNextNs = ullNowNs;
+        }
+
+        while( ullNowNs < ullNextNs )
+        {
+            xDelay.tv_sec = ( time_t ) ( ( ullNextNs - ullNowNs ) / 1000000000ULL );
+            xDelay.tv_nsec = ( long ) ( ( ullNextNs - ullNowNs ) % 1000000000ULL );
+            ( void ) nanosleep( &xDelay, NULL );
+            ullNowNs = prvGetTimeNs();
+        }
+
         /*
          * signal to the active task to cause tick handling or
          * preemption (if enabled)
          */
         Thread_t * thread = prvGetThreadFromTask( xTaskGetCurrentTaskHandle() );
         pthread_kill( thread->pthread, SIGALRM );
-        usleep( portTICK_RATE_MICROSECONDS );
     }
 
     return NULL;
@@ -479,9 +509,9 @@ static void * prvTimerTickHandler( void * arg )
 void prvSetupTimerInterrupt( void )
 {
     xTimerTickThreadShouldRun = true;
-    pthread_create( &hTimerTickThread, NULL, prvTimerTickHandler, NULL );
-
+    /* before the thread starts, which takes its first deadline from it */
     prvStartTimeNs = prvGetTimeNs();
+    pthread_create( &hTimerTickThread, NULL, prvTimerTickHandler, NULL );
 }
 /*-----------------------------------------------------------*/
 
@@ -537,7 +567,37 @@ void vPortCancelThread( void * pxTaskToDelete )
      */
     pthread_cancel( pxThreadToCancel->pthread );
     event_signal( pxThreadToCancel->ev );
-    pthread_join( pxThreadToCancel->pthread, NULL );
+
+    #ifdef __linux__
+    {
+        int iRet;
+
+        /*
+         * Joining frees the thread's stack under a lock inside the C library.
+         * A tick that switches this task out while it holds that lock would
+         * deadlock with a task that creates a thread, as that waits for the
+         * same lock with signals blocked. So join with signals blocked too, but
+         * wait for the thread to finish with signals enabled: it may itself need
+         * a lock held by a task that has been switched out.
+         */
+        for( ; ; )
+        {
+            vPortEnterCritical();
+            iRet = pthread_tryjoin_np( pxThreadToCancel->pthread, NULL );
+            vPortExitCritical();
+
+            if( iRet != EBUSY )
+            {
+                break;
+            }
+
+            usleep( 50 );
+        }
+    }
+    #else /* ifdef __linux__ */
+        pthread_join( pxThreadToCancel->pthread, NULL );
+    #endif /* ifdef __linux__ */
+
     event_delete( pxThreadToCancel->ev );
 }
 /*-----------------------------------------------------------*/
