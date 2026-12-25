@@ -1746,6 +1746,14 @@ void vTaskEndScheduler( void ) PRIVILEGED_FUNCTION;
  * same applies to a lock of application code that is held across a call into
  * the kernel.
  *
+ * configCHECK_DATA_GROUP_LOCK_ORDER, which defaults to 1 when configASSERT() is
+ * defined, detects this order.  It asserts when a task takes a data group lock
+ * while it has suspended the scheduler, whether or not a deadlock follows.  Set
+ * it to 0 to turn the check off for code that takes the order only where it is
+ * safe.  Without granular locks there is no such order, and the functions of
+ * these objects that do not block may be called while the scheduler is
+ * suspended.
+ *
  * The same applies to the code that the kernel calls while it has suspended the
  * scheduler.  This includes the callback of uxTaskCallForEachTask(), the
  * configPRE_SUPPRESS_TICKS_AND_SLEEP_PROCESSING() and

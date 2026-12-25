@@ -412,6 +412,18 @@
     #endif
 #endif
 
+/* With granular locks, detects a lock order that can deadlock with the kernel's
+ * own order: a data group lock taken by a core that has suspended the scheduler.
+ * It asserts on the order, whether or not a deadlock follows. Set to 0 to turn
+ * off the check. */
+#ifndef configCHECK_DATA_GROUP_LOCK_ORDER
+    #define configCHECK_DATA_GROUP_LOCK_ORDER    configASSERT_DEFINED
+#else
+    #if ( ( configCHECK_DATA_GROUP_LOCK_ORDER == 1 ) && ( configASSERT_DEFINED == 0 ) )
+        #error You must define configASSERT() when configCHECK_DATA_GROUP_LOCK_ORDER is 1.
+    #endif
+#endif
+
 #ifndef portMEMORY_BARRIER
     #define portMEMORY_BARRIER()
 #endif

@@ -792,6 +792,18 @@ PRIVILEGED_DATA STATIC volatile UBaseType_t uxSchedulerSuspended = ( UBaseType_t
 
 #endif /* #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) ) */
 
+/* A core that has suspended the scheduler holds the kernel task spinlock, so a
+ * data group lock that it takes comes after the kernel's, the reverse of the
+ * kernel's order, which can deadlock. Asserts that the calling core does not
+ * hold the suspension. Preemption is disabled, so the caller stays on this core,
+ * and only the core that holds it writes its own ID, so the read needs no lock. */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) && ( configCHECK_DATA_GROUP_LOCK_ORDER == 1 ) )
+    #define taskCHECK_DATA_GROUP_LOCK_ORDER() \
+        configASSERT( xSchedulerSuspendedFromCore != ( BaseType_t ) portGET_CORE_ID() )
+#else
+    #define taskCHECK_DATA_GROUP_LOCK_ORDER()
+#endif
+
 #if ( configGENERATE_RUN_TIME_STATS == 1 )
 
 /* Do not move these variables to function scope as doing so prevents the
@@ -3874,6 +3886,7 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
 
         /* Disable preemption to avoid task state changes during the critical section. */
         vTaskPreemptionDisable( NULL );
+        taskCHECK_DATA_GROUP_LOCK_ORDER();
         {
             const BaseType_t xCoreID = ( BaseType_t ) portGET_CORE_ID();
             /* Task spinlock is always taken first */
@@ -3978,6 +3991,7 @@ STATIC void prvInitialiseNewTask( TaskFunction_t pxTaskCode,
         /* Disable preemption while holding the task spinlock. Disabling
          * preemption services a yield requested before this point. */
         vTaskPreemptionDisable( NULL );
+        taskCHECK_DATA_GROUP_LOCK_ORDER();
 
         xCoreID = ( BaseType_t ) portGET_CORE_ID();
         portGET_SPINLOCK( xCoreID, pxTaskSpinlock );
