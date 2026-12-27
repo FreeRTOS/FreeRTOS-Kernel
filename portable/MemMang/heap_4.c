@@ -493,6 +493,7 @@ static void prvHeapInit( void ) /* PRIVILEGED_FUNCTION */
      * entire heap space, minus the space taken by pxEnd. */
     pxFirstFreeBlock = ( BlockLink_t * ) uxStartAddress;
     pxFirstFreeBlock->xBlockSize = ( size_t ) ( uxEndAddress - ( portPOINTER_SIZE_TYPE ) pxFirstFreeBlock );
+    configASSERT( heapBLOCK_SIZE_IS_VALID( pxFirstFreeBlock->xBlockSize ) != 0 );
     pxFirstFreeBlock->pxNextFreeBlock = heapPROTECT_BLOCK_POINTER( pxEnd );
 
     /* Only one block exists - and it covers the entire usable heap space. */
