@@ -15,7 +15,7 @@ endif()
 
 # FreeRTOS internal cmake file. Do not use it in user top-level project
 
-add_library(freertos_kernel_port OBJECT
+add_library(${FREERTOS_TARGET_PREFIX}freertos_kernel_port OBJECT
     # TEMPLATE Port
     $<$<STREQUAL:${FREERTOS_PORT},TEMPLATE>:
         template/port.c>
@@ -872,7 +872,7 @@ if( FREERTOS_PORT MATCHES "GCC_ARM_CM(3|4)_MPU" OR
     FREERTOS_PORT MATCHES "IAR_ARM_(CM23|CM33|CM52|CM55|CM85|STAR_MC3)_NONSECURE" OR
     FREERTOS_PORT MATCHES "IAR_ARM_(CM33|CM52|CM55|CM85|STAR_MC3)_TFM"
 )
-    target_sources(freertos_kernel_port PRIVATE
+    target_sources(${FREERTOS_TARGET_PREFIX}freertos_kernel_port PRIVATE
         Common/mpu_wrappers.c
         Common/mpu_wrappers_v2.c
     )
@@ -886,20 +886,20 @@ if (DEFINED FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG )
 
     if(FREERTOS_PORT MATCHES ".*ARM_(CM52|CM85|STAR_MC3)")
         if(FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG STREQUAL "ARM_V_8_1_M_PACBTI_CONFIG_STANDARD")
-            target_compile_options(freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},ARMClang>:-mbranch-protection=standard>)
-            target_compile_options(freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},IAR>:$<$<COMPILE_LANGUAGE:C,CXX>:--branch_protection=bti+pac-ret>>)
-            target_compile_definitions(freertos_config
+            target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},ARMClang>:-mbranch-protection=standard>)
+            target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},IAR>:$<$<COMPILE_LANGUAGE:C,CXX>:--branch_protection=bti+pac-ret>>)
+            target_compile_definitions(${FREERTOS_TARGET_PREFIX}freertos_config
                 INTERFACE
                     configENABLE_PAC=1
                     configENABLE_BTI=1
             )
         elseif(FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG STREQUAL "ARM_V_8_1_M_PACBTI_CONFIG_PACRET_LEAF_BTI")
             if(${CMAKE_C_COMPILER_ID} STREQUAL "ARMClang")
-                target_compile_options(freertos_kernel_port
+                target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port
                     PUBLIC
                         -mbranch-protection=bti+pac-ret+leaf
                 )
-                target_compile_definitions(freertos_config
+                target_compile_definitions(${FREERTOS_TARGET_PREFIX}freertos_config
                     INTERFACE
                         configENABLE_PAC=1
                         configENABLE_BTI=1
@@ -908,19 +908,19 @@ if (DEFINED FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG )
                 message(FATAL_ERROR "ARM_V_8_1_M_PACBTI_CONFIG_PACRET_LEAF_BTI PACBTI option is not supported on IAR Compiler.")
             endif()
         elseif(FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG STREQUAL "ARM_V_8_1_M_PACBTI_CONFIG_PACRET")
-            target_compile_options(freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},ARMClang>:-mbranch-protection=pac-ret>)
-            target_compile_options(freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},IAR>:$<$<COMPILE_LANGUAGE:C,CXX>:--branch_protection=pac-ret>>)
-            target_compile_definitions(freertos_config
+            target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},ARMClang>:-mbranch-protection=pac-ret>)
+            target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},IAR>:$<$<COMPILE_LANGUAGE:C,CXX>:--branch_protection=pac-ret>>)
+            target_compile_definitions(${FREERTOS_TARGET_PREFIX}freertos_config
                 INTERFACE
                     configENABLE_PAC=1
             )
         elseif(FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG STREQUAL "ARM_V_8_1_M_PACBTI_CONFIG_PACRET_LEAF")
             if(${CMAKE_C_COMPILER_ID} STREQUAL "ARMClang")
-                target_compile_options(freertos_kernel_port
+                target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port
                     PUBLIC
                         -mbranch-protection=pac-ret+leaf
                 )
-                target_compile_definitions(freertos_config
+                target_compile_definitions(${FREERTOS_TARGET_PREFIX}freertos_config
                     INTERFACE
                         configENABLE_PAC=1
                 )
@@ -928,20 +928,20 @@ if (DEFINED FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG )
                 message(FATAL_ERROR "ARM_V_8_1_M_PACBTI_CONFIG_PACRET_LEAF PACBTI option is not supported on IAR Compiler.")
             endif()
         elseif(FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG STREQUAL "ARM_V_8_1_M_PACBTI_CONFIG_BTI")
-            target_compile_options(freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},ARMClang>:-mbranch-protection=bti>)
-            target_compile_options(freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},IAR>:$<$<COMPILE_LANGUAGE:C,CXX>:--branch_protection=bti>>)
-            target_compile_definitions(freertos_config
+            target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},ARMClang>:-mbranch-protection=bti>)
+            target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port PUBLIC $<$<STREQUAL:${CMAKE_C_COMPILER_ID},IAR>:$<$<COMPILE_LANGUAGE:C,CXX>:--branch_protection=bti>>)
+            target_compile_definitions(${FREERTOS_TARGET_PREFIX}freertos_config
                 INTERFACE
                     configENABLE_BTI=1
             )
         elseif(FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG STREQUAL "ARM_V_8_1_M_PACBTI_CONFIG_NONE")
             if(${CMAKE_C_COMPILER_ID} STREQUAL "ARMClang")
-                target_compile_options(freertos_kernel_port
+                target_compile_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port
                     PUBLIC
                         -mbranch-protection=none
                 )
             endif()
-            target_compile_definitions(freertos_config
+            target_compile_definitions(${FREERTOS_TARGET_PREFIX}freertos_config
                 INTERFACE
                     configENABLE_PAC=0
                     configENABLE_BTI=0
@@ -957,15 +957,15 @@ if (DEFINED FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG )
             ")
         endif()
         if(NOT FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG STREQUAL "ARM_V_8_1_M_PACBTI_CONFIG_NONE")
-            # The reason why `--library_security=pacbti-m` link option is defined for both `freertos_kernel_port`, and
-            # `freertos_kernel` targets even though `freertos_kernel_port` gets linked to `freertos_kernel` is that the
-            # `freertos_kernel_port` is an object library where its linker options don't propagate to the targets that
+            # The reason why `--library_security=pacbti-m` link option is defined for both `${FREERTOS_TARGET_PREFIX}freertos_kernel_port`, and
+            # `${FREERTOS_TARGET_PREFIX}freertos_kernel` targets even though `${FREERTOS_TARGET_PREFIX}freertos_kernel_port` gets linked to `${FREERTOS_TARGET_PREFIX}freertos_kernel` is that the
+            # `${FREERTOS_TARGET_PREFIX}freertos_kernel_port` is an object library where its linker options don't propagate to the targets that
             # link against it.
-            target_link_options(freertos_kernel_port
+            target_link_options(${FREERTOS_TARGET_PREFIX}freertos_kernel_port
                 PUBLIC
                     --library_security=pacbti-m
             )
-            target_link_options(freertos_kernel
+            target_link_options(${FREERTOS_TARGET_PREFIX}freertos_kernel
                 PUBLIC
                     --library_security=pacbti-m
             )
@@ -975,9 +975,9 @@ if (DEFINED FREERTOS_ARM_V_8_1_M_PACBTI_CONFIG )
     endif()
 endif()
 
-add_library(freertos_kernel_port_headers INTERFACE)
+add_library(${FREERTOS_TARGET_PREFIX}freertos_kernel_port_headers INTERFACE)
 
-target_include_directories(freertos_kernel_port_headers INTERFACE
+target_include_directories(${FREERTOS_TARGET_PREFIX}freertos_kernel_port_headers INTERFACE
     # TEMPLATE Port
     $<$<STREQUAL:${FREERTOS_PORT},TEMPLATE>:${CMAKE_CURRENT_LIST_DIR}/template>
 
@@ -1334,7 +1334,7 @@ target_include_directories(freertos_kernel_port_headers INTERFACE
     $<$<STREQUAL:${FREERTOS_PORT},WIZC_PIC18>:${CMAKE_CURRENT_LIST_DIR}/WizC/PIC18>
 )
 
-target_link_libraries(freertos_kernel_port_headers
+target_link_libraries(${FREERTOS_TARGET_PREFIX}freertos_kernel_port_headers
     INTERFACE
         $<$<STREQUAL:${FREERTOS_PORT},GCC_RP2040>:hardware_sync>
 )
@@ -1343,13 +1343,13 @@ if(FREERTOS_PORT STREQUAL GCC_POSIX)
     find_package(Threads REQUIRED)
 endif()
 
-target_link_libraries(freertos_kernel_port
+target_link_libraries(${FREERTOS_TARGET_PREFIX}freertos_kernel_port
     PUBLIC
         $<$<STREQUAL:${FREERTOS_PORT},GCC_RP2040>:pico_base_headers>
         $<$<STREQUAL:${FREERTOS_PORT},GCC_XTENSA_ESP32>:idf::esp32>
-        freertos_kernel_port_headers
+        ${FREERTOS_TARGET_PREFIX}freertos_kernel_port_headers
     PRIVATE
-        freertos_kernel_include
+        ${FREERTOS_TARGET_PREFIX}freertos_kernel_include
         $<$<STREQUAL:${FREERTOS_PORT},GCC_POSIX>:Threads::Threads>
         "$<$<STREQUAL:${FREERTOS_PORT},GCC_RP2040>:hardware_clocks;hardware_exception;pico_multicore>"
         $<$<STREQUAL:${FREERTOS_PORT},MSVC_MINGW>:winmm> # Windows library which implements timers
