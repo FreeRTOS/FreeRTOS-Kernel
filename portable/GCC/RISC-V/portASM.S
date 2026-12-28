@@ -57,6 +57,7 @@
  *
  */
 
+#include "FreeRTOSConfig.h"
 #include "portContext.h"
 
 /* Check the freertos_risc_v_chip_specific_extensions.h and/or command line
