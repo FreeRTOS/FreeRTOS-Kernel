@@ -226,11 +226,7 @@ jobs:
         run: |
           # ${{ env.stepName }}
           echo -e "::group::${{ env.bashInfo }} ${{ env.stepName }} ${{ env.bashEnd }}"
-          sudo apt update -y
-          sudo apt upgrade -y
-          sudo apt install -y build-essential m4 debhelper bison texinfo dejagnu flex
-          sudo apt install -y autogen gawk libgmp-dev libmpc-dev libmpfr-dev
-          sudo apt install -y patchutils sharutils zlib1g-dev autoconf2.64
+          sudo apt-get update -y
 
           pushd $HOME
           # Download the mb-gcc toolchain from github
