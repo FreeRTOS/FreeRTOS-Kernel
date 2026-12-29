@@ -136,15 +136,6 @@
  * context. */
 #define portNO_FLOATING_POINT_CONTEXT    ( ( StackType_t ) 0 )
 
-/* Constants required to setup the initial task context. */
-#define portSP_ELx                       ( ( StackType_t ) 0x01 )
-#define portSP_EL0                       ( ( StackType_t ) 0x00 )
-#define portEL1                          ( ( StackType_t ) 0x04 )
-#define portEL0                          ( ( StackType_t ) 0x00 )
-
-#define portINITIAL_PSTATE_EL0           ( portEL0 | portSP_EL0 )
-#define portINITIAL_PSTATE_EL1           ( portEL1 | portSP_EL0 )
-
 /* Used by portASSERT_IF_INTERRUPT_PRIORITY_INVALID() when ensuring the binary
  * point is zero. */
 #define portBINARY_POINT_BITS            ( ( uint8_t ) 0x03 )
@@ -164,6 +155,17 @@
 
 /*-----------------------------------------------------------*/
 
+/**
+ * @brief Dispatch a rejected SVC without resuming the faulting instruction stream.
+ *
+ * @param usSVCNumber Rejected SVC immediate.
+ * @param ullFaultAddress Address of the SVC instruction.
+ * @param ullSavedPstate Caller's saved SPSR_EL1 value.
+ */
+PRIVILEGED_FUNCTION void vPortHandleInvalidSVC( uint16_t usSVCNumber,
+                                                uint64_t ullFaultAddress,
+                                                uint64_t ullSavedPstate );
+
 #if ( configENABLE_MPU == 1 )
 
     /**
@@ -173,6 +175,8 @@
 
     /**
      * @brief Enable the Memory Protection Unit (MPU).
+     *
+     * This function must run on every core before starting tasks.
      */
     PRIVILEGED_FUNCTION void vEnableMPU( void );
 
@@ -189,6 +193,16 @@
      * @return pdTRUE if the calling task is privileged, pdFALSE otherwise.
      */
     PRIVILEGED_FUNCTION BaseType_t xPortIsTaskPrivileged( void );
+
+    #if ( configNUMBER_OF_CORES > 1 )
+        /**
+         * @brief Send SGI 0 to request a context switch on another core.
+         *
+         * @param uxCoreID Target core index, used as the Aff0 value. Must be less
+         * than configNUMBER_OF_CORES and 16, with Aff1-Aff3 equal to zero.
+         */
+        PRIVILEGED_FUNCTION void vInterruptCore( UBaseType_t uxCoreID );
+    #endif
 
     /**
      * @brief Extract MPU region's access permissions from the Protection Region Base Address Register
@@ -470,7 +484,8 @@ extern void vGIC_EnableCPUInterface( void );
         *pxTopOfStack = ( StackType_t ) 0x00;         /* R30 - procedure call link register. */
 
         pxTopOfStack--;
-        *pxTopOfStack = portINITIAL_PSTATE_EL0;
+        /* Without MPU wrappers, tasks call privileged kernel services directly. */
+        *pxTopOfStack = portINITIAL_PSTATE_EL1;
 
         pxTopOfStack--;
         *pxTopOfStack = ( StackType_t ) pxCode; /* Exception return address. */
@@ -833,6 +848,8 @@ extern void vGIC_EnableCPUInterface( void );
         uint64_t ullSctlrEl1RegValue;
 
         __asm volatile ( "mrs %0, SCTLR_EL1" : "=r" ( ullSctlrEl1RegValue ) );
+        /* Prevent EL0 from bypassing the privileged interrupt-control services. */
+        ullSctlrEl1RegValue &= ~portSCTLR_EL1_UMA;
         /* Enable the MPU. Also enable privileged access to the
          * background region.
          */
@@ -950,8 +967,10 @@ extern void vGIC_EnableCPUInterface( void );
         #endif
         extern UBaseType_t uxSystemCallImplementations[ NUM_SYSTEM_CALLS ];
         xMPU_SETTINGS * pxMpuSettings;
-        uint64_t ullSystemCallLocation;  /* Address where SVC was raised. */
+        uint64_t ullSystemCallLocation;  /* Address following the SVC. */
+        uint64_t ullSavedPstate;
         __asm volatile ( "MRS %0, ELR_EL1" : "=r" ( ullSystemCallLocation ) );
+        __asm volatile ( "MRS %0, SPSR_EL1" : "=r" ( ullSavedPstate ) );
 
         #if defined( __ARMCC_VERSION )
             /* Declaration when these variable are defined in code instead of being
@@ -974,11 +993,15 @@ extern void vGIC_EnableCPUInterface( void );
         /* Checks:
          * 1. SVC is raised from the system call section (i.e. application is
          *    not raising SVC directly).
-         * 2. We do not need to check that ucSystemCallNumber is within range
-         *    because the assembly SVC handler checks that before calling
-         *    this function.
+         * 2. The caller is at EL0, and the syscall number and implementation
+         *    are valid before indexing or entering the implementation.
+         *
+         * The assembly dispatcher already checks the number. Keep a local
+         * bounds check so this table access does not depend on that caller.
          */
-        if( ( ullSystemCallLocation >= ( uint64_t ) __syscalls_flash_start__ ) &&
+        if( ( ( ullSavedPstate & 0x1fULL ) == portINITIAL_PSTATE_EL0 ) &&
+            ( ucSystemCallNumber < NUM_SYSTEM_CALLS ) &&
+            ( ullSystemCallLocation >= ( ( uint64_t ) __syscalls_flash_start__ + 4U ) ) &&
             ( ullSystemCallLocation <= ( uint64_t ) __syscalls_flash_end__ ) &&
             ( uxSystemCallImplementations[ ucSystemCallNumber ] != 0 ) )
         {
@@ -1014,6 +1037,10 @@ extern void vGIC_EnableCPUInterface( void );
                 : "memory", "x0", "x1", "x2", "x3"
             );
         }
+        else
+        {
+            vPortHandleInvalidSVC( ucSystemCallNumber, ullSystemCallLocation - 4U, ullSavedPstate );
+        }
     }
     /*-----------------------------------------------------------*/
 
@@ -1031,8 +1058,10 @@ extern void vGIC_EnableCPUInterface( void );
             extern TaskHandle_t pxCurrentTCBs[ configNUMBER_OF_CORES ];
         #endif
         xMPU_SETTINGS * pxMpuSettings;
-        uint64_t ullSystemCallLocation; /* Address where SVC was raised. */
+        uint64_t ullSystemCallLocation; /* Address following the SVC. */
+        uint64_t ullSavedPstate;
         __asm volatile ( "MRS %0, ELR_EL1" : "=r" ( ullSystemCallLocation ) );
+        __asm volatile ( "MRS %0, SPSR_EL1" : "=r" ( ullSavedPstate ) );
 
         #if defined( __ARMCC_VERSION )
             /* Declaration when these variable are defined in code instead of being
@@ -1071,6 +1100,10 @@ extern void vGIC_EnableCPUInterface( void );
                   "r" ( ( uint64_t ) portINITIAL_PSTATE_EL0 )
                 : "memory"
             );
+        }
+        else
+        {
+            vPortHandleInvalidSVC( portSVC_SYSTEM_CALL_EXIT, ullSystemCallLocation - 4U, ullSavedPstate );
         }
     }
     /*-----------------------------------------------------------*/
@@ -1165,6 +1198,64 @@ extern void vGIC_EnableCPUInterface( void );
     #endif /* configENABLE_ACCESS_CONTROL_LIST == 1 */
 
 #endif /* #if ( configENABLE_MPU == 1 ) */
+
+PRIVILEGED_FUNCTION
+__attribute__( ( weak ) ) BaseType_t xApplicationInvalidSVCHandler( uint16_t usSVCNumber,
+                                                                    uint64_t ullFaultAddress,
+                                                                    uint64_t ullSavedPstate )
+{
+    ( void ) usSVCNumber;
+    ( void ) ullFaultAddress;
+    ( void ) ullSavedPstate;
+
+    return pdFALSE;
+}
+/*-----------------------------------------------------------*/
+
+void vPortHandleInvalidSVC( uint16_t usSVCNumber,
+                           uint64_t ullFaultAddress,
+                           uint64_t ullSavedPstate )
+{
+    BaseType_t xQuarantineEl0Task;
+
+    /* Mask debug exceptions, SError, IRQ and FIQ while reporting the fault. */
+    __asm volatile ( "msr DAIFSet, #15" ::: "memory" );
+    xQuarantineEl0Task = xApplicationInvalidSVCHandler( usSVCNumber, ullFaultAddress, ullSavedPstate );
+
+    #if ( configENABLE_MPU == 1 )
+        /* Only an EL0 task can be quarantined. A privileged fault may have
+         * interrupted kernel state updates and must not resume the scheduler. */
+        if( ( ( ullSavedPstate & 0x1fULL ) == portINITIAL_PSTATE_EL0 ) &&
+            ( xQuarantineEl0Task == pdTRUE ) )
+        {
+            extern void vPortInvalidSVCQuarantine( void );
+
+            __asm volatile (
+                "msr ELR_EL1, %0     \n"
+                "msr SPSR_EL1, %1    \n"
+                "msr ICC_PMR_EL1, %2 \n"
+                "dsb sy              \n"
+                "isb                 \n"
+                :
+                : "r" ( vPortInvalidSVCQuarantine ),
+                  "r" ( ( uint64_t ) portINITIAL_PSTATE_EL0 ),
+                  "r" ( ( uint64_t ) portUNMASK_VALUE )
+                : "memory"
+            );
+            return;
+        }
+    #else
+        ( void ) xQuarantineEl0Task;
+    #endif
+
+    /* Fail-stop is unconditional, even when configASSERT is disabled. */
+    __asm volatile ( "msr DAIFSet, #15" ::: "memory" );
+    for( ; ; )
+    {
+        __asm volatile ( "wfe" );
+    }
+}
+/*-----------------------------------------------------------*/
 
 BaseType_t xPortStartScheduler( void )
 {
@@ -1414,10 +1505,11 @@ void vPortClearInterruptMask( UBaseType_t uxNewMaskValue )
     else
     {
         __asm volatile (
-            "SVC %0 \n"
+            "MOV X0, %0 \n"
+            "SVC %1     \n"
             :
-            : "i" ( portSVC_UNMASK_INTERRUPTS )
-            : "memory"
+            : "r" ( uxNewMaskValue ), "i" ( portSVC_UNMASK_INTERRUPTS )
+            : "x0", "memory"
         );
     }
 }
@@ -1444,7 +1536,8 @@ UBaseType_t uxPortSetInterruptMask( void )
 {
     UBaseType_t ullPMRValue;
 
-    /* Use SVC so this can be called safely from EL0 tasks. */
+    /* Only EL1 callers may change the interrupt mask. An unprivileged task's
+     * MPU system call implementation also runs at EL1. */
     __asm volatile (
         "svc %1        \n"
         "mov %0, x0    \n"
@@ -1545,20 +1638,31 @@ UBaseType_t uxPortSetInterruptMaskFromISR( void )
     /* Index 0 is used for ISR lock and Index 1 is used for task lock. */
     PRIVILEGED_DATA uint32_t ulGateWord[ eLockCount ];
 
-    void vInterruptCore( uint32_t ulInterruptID, uint8_t ucCoreID )
+    void vInterruptCore( UBaseType_t uxCoreID ) /* PRIVILEGED_FUNCTION */
     {
-        uint64_t ulRegVal = 0;
-        uint32_t ulCoreMask = ( 1UL << ucCoreID );
-        ulRegVal |= ( (ulCoreMask & 0xFFFF) | ( ( ulInterruptID & 0xF ) << 24U ) );
-        __asm volatile (
-            "str  x0, [ sp, #-0x10 ]!       \n"
-            "mov  x0, %0                    \n"
-            "svc  %1                        \n"
-            "ldr  x0, [ sp ], # 0x10        \n"
-            :
-            : "r" ( ulRegVal ), "i" ( portSVC_INTERRUPT_CORE )
-            : "memory", "w1"
-        );
+        /* The port uses Aff0 as the core index and a single 16-bit target list
+         * with Aff1-Aff3 and RangeSelector zero. Validate before shifting, even
+         * when configASSERT is disabled. */
+        if( ( uxCoreID < configNUMBER_OF_CORES ) && ( uxCoreID < 16U ) )
+        {
+            uint64_t ullRegValue = ( 1ULL << uxCoreID ) |
+                                   ( ( uint64_t ) portYIELD_CORE_INT_ID << 24U );
+
+            /* Publish scheduler state before asking the other core to yield. */
+            __asm volatile (
+                "DSB SY                  \n"
+                "MSR ICC_SGI1R_EL1, %0   \n"
+                "ISB                     \n"
+                :
+                : "r" ( ullRegValue )
+                : "memory"
+            );
+        }
+        else
+        {
+            configASSERT( uxCoreID < configNUMBER_OF_CORES );
+            configASSERT( uxCoreID < 16U );
+        }
     }
 
 /*-----------------------------------------------------------*/
