@@ -136,7 +136,7 @@
      * @param ullSavedPstate Caller's saved SPSR_EL1 value.
      *
      * @return pdTRUE to quarantine the current EL0 task in a stackless,
-     * pre-emptible EL0 loop. Subsequent recovery, including whether to delete
+     * preemptible EL0 loop. Subsequent recovery, including whether to delete
      * the task, is application policy. The port never resumes the faulting
      * instruction stream. pdFALSE, the default, stops the calling core. EL1
      * faults always stop the core, regardless of the return value. Other cores
