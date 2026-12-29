@@ -225,7 +225,7 @@ extern "C" {
  * when it is switched out.
  *
  * Information about Floating Point Unit (FPU):
- * https://developer.arm.com/documentation/den0042/a/Floating-Point
+ * https://support.arm.com/documentation/den0042/0100/Floating-Point
  *
  * Additional information related to the Cortex R4-F's FPU Implementation:
  * https://developer.arm.com/documentation/ddi0363/e/fpu-programmer-s-model
