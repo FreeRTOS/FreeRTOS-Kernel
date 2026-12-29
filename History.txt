@@ -1,5 +1,27 @@
 Documentation and download available at https://www.FreeRTOS.org/
 
+Changes between FreeRTOS V11.3.3 and FreeRTOS V11.3.4 released December 30, 2026
+
+    + Update the ARM_CR82 port to enforce privilege boundaries for port
+      services. The scheduler-start, interrupt-control and system-call-exit SVCs
+      now require the caller to be at EL1, and unknown, retired or unauthorised
+      SVCs take a software-fault path that never returns to the instruction
+      after the SVC. The context-save, context-restore, task-deletion and raw
+      SGI SVCs (114 to 117) are retired. Cross-core yields now use a privileged
+      vInterruptCore() helper that validates the target core, and vEnableMPU()
+      clears SCTLR_EL1.UMA on every core so that EL0 cannot access the
+      interrupt masks directly. A new weak xApplicationInvalidSVCHandler() hook
+      reports the SVC number, faulting instruction address and saved PSTATE,
+      and lets an application quarantine a faulting EL0 task. Applications that
+      use the SVC numbers retired by this change, or that call the
+      interrupt-control macros from EL0 tasks, need to be updated. On every
+      core, vSetupMPU() and vEnableMPU() must be called before starting tasks.
+      See the ARM_CR82 README for details. We thank @ithinuel for their
+      contribution.
+    + Fix a missing memset declaration in the ARM_AARCH64 and ARM_AARCH64_SRE
+      GCC ports by including string.h. We thank @sgarcia-vt for their
+      contribution.
+
 Changes between FreeRTOS V11.3.2 and FreeRTOS V11.3.3 released October 29, 2026
     + Fix a type confusion in xQueueSelectFromSet by verifying that the object
       passed as the queue set really is a queue set, that is, that its item
