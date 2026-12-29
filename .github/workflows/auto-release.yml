@@ -201,6 +201,14 @@ jobs:
           ./tools/.github/scripts/release.py "$REPO_OWNER" --kernel-repo-path=local_kernel --kernel-commit="$COMMIT_SHA_2" --new-kernel-version="$VERSION_NUMBER" --new-kernel-main-br-version="$MAIN_BR_VERSION_NUMBER"
           exit $?
 
+      # The release script creates the release as a draft, because assets
+      # cannot be added to a published immutable release.
+      - name: Remind to publish the draft release
+        env:
+          VERSION_NUMBER: ${{ github.event.inputs.version_number }}
+        run: |
+          echo "::notice::Draft release V$VERSION_NUMBER is ready. Review it and publish it manually at https://github.com/$GITHUB_REPOSITORY/releases"
+
       - name: Delete release preparation branch
         if: always()
         env:
