@@ -7967,6 +7967,16 @@ TickType_t uxTaskResetEventItemValue( void )
 
         taskENTER_CRITICAL();
         {
+            /* A zero timeout skips the entry mask above.  Apply it here
+             * only if a notification is still not pending. */
+            if( ( xTicksToWait == ( TickType_t ) 0 ) && ( ulBitsToClearOnEntry != 0U ) )
+            {
+                if( pxCurrentTCB->ucNotifyState[ uxIndexToWaitOn ] != taskNOTIFICATION_RECEIVED )
+                {
+                    pxCurrentTCB->ulNotifiedValue[ uxIndexToWaitOn ] &= ~ulBitsToClearOnEntry;
+                }
+            }
+
             traceTASK_NOTIFY_WAIT( uxIndexToWaitOn );
 
             if( pulNotificationValue != NULL )
