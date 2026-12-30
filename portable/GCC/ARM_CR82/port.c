@@ -1528,6 +1528,7 @@ void vPortClearInterruptMaskFromISR( UBaseType_t uxNewMaskValue )
         "ISB SY                 \n"
         :
         : "r" ( uxNewMaskValue )
+        : "memory"
     );
 }
 /*-----------------------------------------------------------*/
