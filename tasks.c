@@ -5609,7 +5609,13 @@ void vTaskRemoveFromUnorderedEventList( ListItem_t * pxEventListItem,
     pxUnblockedTCB = listGET_LIST_ITEM_OWNER( pxEventListItem );
     configASSERT( pxUnblockedTCB );
     listREMOVE_ITEM( pxEventListItem );
-
+    
+    /* Remove the task from the delayed list and add it to the ready list.  The
+     * scheduler is suspended so interrupts will not be accessing the ready
+     * lists. */
+    listREMOVE_ITEM( &( pxUnblockedTCB->xStateListItem ) );
+    prvAddTaskToReadyList( pxUnblockedTCB );
+    
     #if ( configUSE_TICKLESS_IDLE != 0 )
         {
             /* If a task is blocked on a kernel object then xNextTaskUnblockTime
@@ -5623,12 +5629,6 @@ void vTaskRemoveFromUnorderedEventList( ListItem_t * pxEventListItem,
             prvResetNextTaskUnblockTime();
         }
     #endif
-
-    /* Remove the task from the delayed list and add it to the ready list.  The
-     * scheduler is suspended so interrupts will not be accessing the ready
-     * lists. */
-    listREMOVE_ITEM( &( pxUnblockedTCB->xStateListItem ) );
-    prvAddTaskToReadyList( pxUnblockedTCB );
 
     #if ( configNUMBER_OF_CORES == 1 )
         {
