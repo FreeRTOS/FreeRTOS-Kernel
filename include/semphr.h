@@ -1119,7 +1119,8 @@ typedef QueueHandle_t SemaphoreHandle_t;
  * @endcode
  *
  * Delete a semaphore.  This function must be used with care.  For example,
- * do not delete a mutex type semaphore if the mutex is held by a task.
+ * do not delete a mutex type semaphore if the mutex is held by a task, or a
+ * queue set member semaphore that is still available.
  *
  * @param xSemaphore A handle to the semaphore to be deleted.
  *
