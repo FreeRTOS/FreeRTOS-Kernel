@@ -1142,6 +1142,26 @@ STATIC void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
             }
         }
 
+        if( xTaskScheduled == pdFALSE )
+        {
+            /* No selectable task was found for this core, so pxCurrentTCBs[ xCoreID ]
+             * continues running on xCoreID. Restore its run state if it was marked as
+             * scheduled to yield so that it neither spins indefinitely in
+             * prvCheckForRunStateChange() nor suppresses future prvYieldCore() calls. */
+            if( pxCurrentTCBs[ xCoreID ]->xTaskRunState == taskTASK_SCHEDULED_TO_YIELD )
+            {
+                pxCurrentTCBs[ xCoreID ]->xTaskRunState = xCoreID;
+            }
+            else
+            {
+                mtCOVERAGE_TEST_MARKER();
+            }
+        }
+        else
+        {
+            mtCOVERAGE_TEST_MARKER();
+        }
+
         #if ( configRUN_MULTIPLE_PRIORITIES == 0 )
             {
                 if( xTaskScheduled == pdTRUE )
