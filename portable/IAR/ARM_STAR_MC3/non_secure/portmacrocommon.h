@@ -201,8 +201,8 @@ extern void vClearInterruptMask( uint32_t ulMask ) /* __attribute__(( naked )) P
 
 /* Attributes used in MPU_RBAR registers. */
 #define portMPU_REGION_NON_SHAREABLE                  ( 0UL << 3UL )
-#define portMPU_REGION_INNER_SHAREABLE                ( 1UL << 3UL )
 #define portMPU_REGION_OUTER_SHAREABLE                ( 2UL << 3UL )
+#define portMPU_REGION_INNER_SHAREABLE                ( 3UL << 3UL )
 
 #define portMPU_REGION_PRIVILEGED_READ_WRITE          ( 0UL << 1UL )
 #define portMPU_REGION_READ_WRITE                     ( 1UL << 1UL )
