@@ -1989,8 +1989,21 @@ void vPortEndScheduler( void ) /* PRIVILEGED_FUNCTION */
                 ulRegionEndAddress &= portMPU_RLAR_ADDRESS_MASK;
 
                 /* Start address. */
-                xMPUSettings->xRegionsSettings[ ulRegionNumber ].ulRBAR = ( ulRegionStartAddress ) |
-                                                                          ( portMPU_REGION_NON_SHAREABLE );
+                xMPUSettings->xRegionsSettings[ ulRegionNumber ].ulRBAR = ( ulRegionStartAddress );
+
+                /* Shareability. */
+                if( ( xRegions[ lIndex ].ulParameters & tskMPU_REGION_INNER_SHAREABLE ) != 0UL )
+                {
+                    xMPUSettings->xRegionsSettings[ ulRegionNumber ].ulRBAR |= ( portMPU_REGION_INNER_SHAREABLE );
+                }
+                else if( ( xRegions[ lIndex ].ulParameters & tskMPU_REGION_OUTER_SHAREABLE ) != 0UL )
+                {
+                    xMPUSettings->xRegionsSettings[ ulRegionNumber ].ulRBAR |= ( portMPU_REGION_OUTER_SHAREABLE );
+                }
+                else
+                {
+                    xMPUSettings->xRegionsSettings[ ulRegionNumber ].ulRBAR |= ( portMPU_REGION_NON_SHAREABLE );
+                }
 
                 /* RO/RW. */
                 if( ( xRegions[ lIndex ].ulParameters & tskMPU_REGION_READ_ONLY ) != 0 )
