@@ -369,6 +369,10 @@
     #define portCRITICAL_NESTING_IN_TCB    0
 #endif
 
+#ifndef portUSING_GRANULAR_LOCKS
+    #define portUSING_GRANULAR_LOCKS    0
+#endif
+
 #ifndef configMAX_TASK_NAME_LEN
     #define configMAX_TASK_NAME_LEN    16
 #endif
@@ -405,6 +409,18 @@
  * to 1. The checks requires configASSERT() to be defined. */
     #if ( ( configCHECK_HANDLER_INSTALLATION == 1 ) && ( configASSERT_DEFINED == 0 ) )
         #error You must define configASSERT() when configCHECK_HANDLER_INSTALLATION is 1.
+    #endif
+#endif
+
+/* With granular locks, detects a lock order that can deadlock with the kernel's
+ * own order: a data group lock taken by a core that has suspended the scheduler.
+ * It asserts on the order, whether or not a deadlock follows. Set to 0 to turn
+ * off the check. */
+#ifndef configCHECK_DATA_GROUP_LOCK_ORDER
+    #define configCHECK_DATA_GROUP_LOCK_ORDER    configASSERT_DEFINED
+#else
+    #if ( ( configCHECK_DATA_GROUP_LOCK_ORDER == 1 ) && ( configASSERT_DEFINED == 0 ) )
+        #error You must define configASSERT() when configCHECK_DATA_GROUP_LOCK_ORDER is 1.
     #endif
 #endif
 
@@ -458,43 +474,59 @@
 
 #ifndef portRELEASE_TASK_LOCK
 
-    #if ( configNUMBER_OF_CORES == 1 )
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) || ( configNUMBER_OF_CORES == 1 ) )
         #define portRELEASE_TASK_LOCK( xCoreID )
     #else
-        #error portRELEASE_TASK_LOCK is required in SMP
+        #error portRELEASE_TASK_LOCK is required in SMP without granular locking feature enabled
     #endif
 
 #endif /* portRELEASE_TASK_LOCK */
 
 #ifndef portGET_TASK_LOCK
 
-    #if ( configNUMBER_OF_CORES == 1 )
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) || ( configNUMBER_OF_CORES == 1 ) )
         #define portGET_TASK_LOCK( xCoreID )
     #else
-        #error portGET_TASK_LOCK is required in SMP
+        #error portGET_TASK_LOCK is required in SMP without granular locking feature enabled
     #endif
 
 #endif /* portGET_TASK_LOCK */
 
 #ifndef portRELEASE_ISR_LOCK
 
-    #if ( configNUMBER_OF_CORES == 1 )
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) || ( configNUMBER_OF_CORES == 1 ) )
         #define portRELEASE_ISR_LOCK( xCoreID )
     #else
-        #error portRELEASE_ISR_LOCK is required in SMP
+        #error portRELEASE_ISR_LOCK is required in SMP without granular locking feature enabled
     #endif
 
 #endif /* portRELEASE_ISR_LOCK */
 
 #ifndef portGET_ISR_LOCK
 
-    #if ( configNUMBER_OF_CORES == 1 )
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) || ( configNUMBER_OF_CORES == 1 ) )
         #define portGET_ISR_LOCK( xCoreID )
     #else
-        #error portGET_ISR_LOCK is required in SMP
+        #error portGET_ISR_LOCK is required in SMP without granular locking feature enabled
     #endif
 
 #endif /* portGET_ISR_LOCK */
+
+#ifndef portRELEASE_SPINLOCK
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portRELEASE_SPINLOCK is required for SMP with granular locking feature enabled
+    #endif
+
+#endif
+
+#ifndef portGET_SPINLOCK
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portGET_SPINLOCK is required for SMP with granular locking feature enabled
+    #endif
+
+#endif
 
 #ifndef portENTER_CRITICAL_FROM_ISR
 
@@ -508,6 +540,34 @@
 
     #if ( configNUMBER_OF_CORES > 1 )
         #error portEXIT_CRITICAL_FROM_ISR is required in SMP
+    #endif
+
+#endif
+
+#ifndef portSPINLOCK_TYPE
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portSPINLOCK_TYPE is required for SMP with granular locking feature enabled
+    #endif
+
+/* Tools that read task.h without the preprocessor, such as CMock, see the data
+ * group locking prototypes in every build, so the type must always exist. */
+    #define portSPINLOCK_TYPE    BaseType_t
+
+#endif
+
+#ifndef portINIT_SPINLOCK
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portINIT_SPINLOCK is required for SMP with granular locking feature enabled
+    #endif
+
+#endif
+
+#ifndef portINIT_SPINLOCK_STATIC
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #error portINIT_SPINLOCK_STATIC is required for SMP with granular locking feature enabled
     #endif
 
 #endif
@@ -1490,6 +1550,14 @@
     #define traceRETURN_vQueueWaitForMessageRestricted()
 #endif
 
+#ifndef traceENTER_vQueueWaitForMessageRestrictedFromTime
+    #define traceENTER_vQueueWaitForMessageRestrictedFromTime( xQueue, xTimeNow, xTicksToWait, xWaitIndefinitely )
+#endif
+
+#ifndef traceRETURN_vQueueWaitForMessageRestrictedFromTime
+    #define traceRETURN_vQueueWaitForMessageRestrictedFromTime()
+#endif
+
 #ifndef traceENTER_xQueueCreateSet
     #define traceENTER_xQueueCreateSet( uxEventQueueLength )
 #endif
@@ -1872,6 +1940,62 @@
 
 #ifndef traceRETURN_vTaskPreemptionEnable
     #define traceRETURN_vTaskPreemptionEnable()
+#endif
+
+#ifndef traceENTER_xTaskPreemptionEnableWithYieldStatus
+    #define traceENTER_xTaskPreemptionEnableWithYieldStatus( xTask )
+#endif
+
+#ifndef traceRETURN_xTaskPreemptionEnableWithYieldStatus
+    #define traceRETURN_xTaskPreemptionEnableWithYieldStatus( xReturn )
+#endif
+
+#ifndef traceENTER_vTaskDataGroupEnterCritical
+    #define traceENTER_vTaskDataGroupEnterCritical( pxTaskSpinlock, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupEnterCritical
+    #define traceRETURN_vTaskDataGroupEnterCritical()
+#endif
+
+#ifndef traceENTER_vTaskDataGroupExitCritical
+    #define traceENTER_vTaskDataGroupExitCritical( pxTaskSpinlock, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupExitCritical
+    #define traceRETURN_vTaskDataGroupExitCritical()
+#endif
+
+#ifndef traceENTER_uxTaskDataGroupEnterCriticalFromISR
+    #define traceENTER_uxTaskDataGroupEnterCriticalFromISR( pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_uxTaskDataGroupEnterCriticalFromISR
+    #define traceRETURN_uxTaskDataGroupEnterCriticalFromISR( uxSavedInterruptStatus )
+#endif
+
+#ifndef traceENTER_vTaskDataGroupExitCriticalFromISR
+    #define traceENTER_vTaskDataGroupExitCriticalFromISR( uxSavedInterruptStatus, pxISRSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupExitCriticalFromISR
+    #define traceRETURN_vTaskDataGroupExitCriticalFromISR()
+#endif
+
+#ifndef traceENTER_vTaskDataGroupLock
+    #define traceENTER_vTaskDataGroupLock( pxTaskSpinlock )
+#endif
+
+#ifndef traceRETURN_vTaskDataGroupLock
+    #define traceRETURN_vTaskDataGroupLock()
+#endif
+
+#ifndef traceENTER_xTaskDataGroupUnlock
+    #define traceENTER_xTaskDataGroupUnlock( pxTaskSpinlock )
+#endif
+
+#ifndef traceRETURN_xTaskDataGroupUnlock
+    #define traceRETURN_xTaskDataGroupUnlock( xReturn )
 #endif
 
 #ifndef traceENTER_vTaskSuspend
@@ -2898,7 +3022,11 @@
     #error configUSE_MUTEXES must be set to 1 to use recursive mutexes
 #endif
 
-#if ( ( configRUN_MULTIPLE_PRIORITIES == 0 ) && ( configUSE_TASK_PREEMPTION_DISABLE != 0 ) )
+/* A task with preemption disabled keeps running beside a higher priority task
+ * that became ready, which breaks the single priority rule of
+ * configRUN_MULTIPLE_PRIORITIES == 0. Granular locks need preemption disable and
+ * accept that window, so the check applies only without them. */
+#if ( ( configRUN_MULTIPLE_PRIORITIES == 0 ) && ( configUSE_TASK_PREEMPTION_DISABLE != 0 ) && ( portUSING_GRANULAR_LOCKS != 1 ) )
     #error configRUN_MULTIPLE_PRIORITIES must be set to 1 to use task preemption disable
 #endif
 
@@ -2914,6 +3042,23 @@
     #error configUSE_CORE_AFFINITY is not supported in single core FreeRTOS
 #endif
 
+/* Granular locking relies on the per-task preemption disable count to defer
+ * state changes and to decide whether a core can be requested to yield. */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) && ( configUSE_TASK_PREEMPTION_DISABLE != 1 ) )
+    #error configUSE_TASK_PREEMPTION_DISABLE must be set to 1 to use granular locks
+#endif
+
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES == 1 ) )
+    #error portUSING_GRANULAR_LOCKS is not supported in single core FreeRTOS
+#endif
+
+/* Kernel files other than tasks.c change the critical nesting count of a data
+ * group critical section. With the count in the task control block, only tasks.c
+ * can change it, so the port keeps the count per core. */
+#if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) && ( portCRITICAL_NESTING_IN_TCB == 1 ) )
+    #error portCRITICAL_NESTING_IN_TCB must be set to 0 to use granular locks
+#endif
+
 #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_PORT_OPTIMISED_TASK_SELECTION != 0 ) )
     #error configUSE_PORT_OPTIMISED_TASK_SELECTION is not supported in SMP FreeRTOS
 #endif
@@ -2927,11 +3072,16 @@
 /* Either variables of tick type cannot be read atomically, or
  * portTICK_TYPE_IS_ATOMIC was not set - map the critical sections used when
  * the tick count is returned to the standard critical section macros. */
-    #define portTICK_TYPE_ENTER_CRITICAL()                      portENTER_CRITICAL()
-    #define portTICK_TYPE_EXIT_CRITICAL()                       portEXIT_CRITICAL()
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        #define portTICK_TYPE_ENTER_CRITICAL()                  kernelENTER_CRITICAL()
+        #define portTICK_TYPE_EXIT_CRITICAL()                   kernelEXIT_CRITICAL()
+    #else /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
+        #define portTICK_TYPE_ENTER_CRITICAL()                  portENTER_CRITICAL()
+        #define portTICK_TYPE_EXIT_CRITICAL()                   portEXIT_CRITICAL()
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
     #define portTICK_TYPE_SET_INTERRUPT_MASK_FROM_ISR()         portSET_INTERRUPT_MASK_FROM_ISR()
     #define portTICK_TYPE_CLEAR_INTERRUPT_MASK_FROM_ISR( x )    portCLEAR_INTERRUPT_MASK_FROM_ISR( ( x ) )
-#else
+#else /* if ( portTICK_TYPE_IS_ATOMIC == 0 ) */
 
 /* The tick type can be read atomically, so critical sections used when the
  * tick count is returned can be defined away. */
@@ -3191,7 +3341,13 @@ typedef struct xSTATIC_TCB
     #endif
     uint8_t ucDummy7[ configMAX_TASK_NAME_LEN ];
     #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
-        BaseType_t xDummy25;
+        UBaseType_t xDummy25;
+    #endif
+    #if ( ( configUSE_TASK_PREEMPTION_DISABLE == 1 ) && ( portUSING_GRANULAR_LOCKS == 1 ) )
+        UBaseType_t xDummy26;
+    #endif
+    #if ( portUSING_GRANULAR_LOCKS == 1 )
+        portSPINLOCK_TYPE xDummy27;
     #endif
     #if ( ( portSTACK_GROWTH > 0 ) || ( configRECORD_STACK_HIGH_ADDRESS == 1 ) )
         void * pxDummy8;
@@ -3273,6 +3429,10 @@ typedef struct xSTATIC_QUEUE
         UBaseType_t uxDummy8;
         uint8_t ucDummy9;
     #endif
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        portSPINLOCK_TYPE xDummySpinlock[ 2 ];
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 } StaticQueue_t;
 typedef StaticQueue_t StaticSemaphore_t;
 
@@ -3302,6 +3462,10 @@ typedef struct xSTATIC_EVENT_GROUP
     #if ( ( configSUPPORT_STATIC_ALLOCATION == 1 ) && ( configSUPPORT_DYNAMIC_ALLOCATION == 1 ) )
         uint8_t ucDummy4;
     #endif
+
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        portSPINLOCK_TYPE xDummySpinlock[ 2 ];
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 } StaticEventGroup_t;
 
 /*
@@ -3357,6 +3521,9 @@ typedef struct xSTATIC_STREAM_BUFFER
         void * pvDummy5[ 2 ];
     #endif
     UBaseType_t uxDummy6;
+    #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) )
+        portSPINLOCK_TYPE xDummySpinlock[ 2 ];
+    #endif /* #if ( ( portUSING_GRANULAR_LOCKS == 1 ) && ( configNUMBER_OF_CORES > 1 ) ) */
 } StaticStreamBuffer_t;
 
 /* Message buffers are built on stream buffers. */
