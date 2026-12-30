@@ -119,7 +119,7 @@
                          "MSR DAIFCLR, #2        \n"   \
                          "DSB SY                 \n"   \
                          "ISB SY                 \n"   \
-                         ::"r" ( portUNMASK_VALUE ) ); \
+                         ::"r" ( portUNMASK_VALUE ) : "memory" ); \
     }
 
 /* The space on the stack required to hold the FPU registers.
