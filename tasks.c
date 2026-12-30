@@ -7429,9 +7429,11 @@ STATIC void prvResetNextTaskUnblockTime( void )
          * through a call to vTaskListTasks().
          */
 
-
         /* Make sure the write buffer does not contain a string. */
-        *pcWriteBuffer = ( char ) 0x00;
+        if( uxBufferLength > 0U )
+        {
+            *pcWriteBuffer = ( char ) 0x00;
+        }
 
         /* Take a snapshot of the number of tasks in case it changes while this
          * function is executing. */
@@ -7600,7 +7602,10 @@ STATIC void prvResetNextTaskUnblockTime( void )
          */
 
         /* Make sure the write buffer does not contain a string. */
-        *pcWriteBuffer = ( char ) 0x00;
+        if( uxBufferLength > 0U )
+        {
+            *pcWriteBuffer = ( char ) 0x00;
+        }
 
         /* Take a snapshot of the number of tasks in case it changes while this
          * function is executing. */
