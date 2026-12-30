@@ -208,6 +208,8 @@ addi sp, sp, ( portFPU_CONTEXT_SIZE )
 /* Un-reserve the space reserved for mstatus and epc. */
 add sp, sp, ( 2 * portWORD_SIZE )
 
+csrr t1, vstart /* Capture vstart before zeroing it for vs8r.v. */
+csrw vstart, zero
 csrr t0, vlenb /* t0 = vlenb. vlenb is the length of each vector register in bytes. */
 slli t0, t0, 3 /* t0 = vlenb * 8. t0 now contains the space required to store 8 vector registers. */
 neg  t0, t0
@@ -224,8 +226,7 @@ vs8r.v  v0, (sp)    /* Store v0-v7. */
 
 /* Store the VPU CSRs. */
 addi    sp, sp, -( 4 * portWORD_SIZE )
-csrr    t0, vstart
-store_x t0, 0 * portWORD_SIZE( sp )
+store_x t1, 0 * portWORD_SIZE( sp )
 csrr    t0, vcsr
 store_x t0, 1 * portWORD_SIZE( sp )
 csrr    t0, vl
@@ -242,9 +243,7 @@ add sp, sp, -( 2 * portWORD_SIZE )
 /* Un-reserve the space reserved for mstatus and epc. */
 add sp, sp, ( 2 * portWORD_SIZE )
 
-/* Restore the VPU CSRs. */
-load_x  t0, 0  * portWORD_SIZE( sp )
-csrw    vstart, t0
+/* Restore the VPU CSRs (vstart is restored after vl8r.v). */
 load_x  t0, 1 * portWORD_SIZE( sp )
 csrw    vcsr, t0
 load_x  t0, 2 * portWORD_SIZE( sp )
@@ -256,6 +255,7 @@ csrr t0, vlenb /* t0 = vlenb. vlenb is the length of each vector register in byt
 slli t0, t0, 3 /* t0 = vlenb * 8. t0 now contains the space required to store 8 vector registers. */
 
 /* Restore the vector registers. */
+csrw    vstart, zero
 vl8r.v  v0, (sp)    /* Restore v0-v7. */
 add     sp, sp, t0
 vl8r.v  v8, (sp)    /* Restore v8-v15. */
@@ -264,6 +264,12 @@ vl8r.v  v16, (sp)   /* Restore v16-v23. */
 add     sp, sp, t0
 vl8r.v  v24, (sp)   /* Restore v23-v31. */
 add     sp, sp, t0
+
+/* Restore vstart last so vl8r.v does not reset it to 0. */
+slli    t1, t0, 2
+sub     t1, sp, t1
+load_x  t1, -( 4 * portWORD_SIZE )( t1 )
+csrw    vstart, t1
 
 /* Re-reserve the space for mstatus and epc. */
 add sp, sp, -( 2 * portWORD_SIZE )
