@@ -959,6 +959,8 @@ UBaseType_t uxQueueSpacesAvailable( const QueueHandle_t xQueue ) PRIVILEGED_FUNC
  * Delete a queue - freeing all the memory allocated for storing of items
  * placed on the queue.
  *
+ * Do not delete a queue set member that still holds items.
+ *
  * @param xQueue A handle to the queue to be deleted.
  *
  * \defgroup vQueueDelete vQueueDelete
@@ -1544,6 +1546,8 @@ BaseType_t xQueueGiveMutexRecursive( QueueHandle_t xMutex ) PRIVILEGED_FUNCTION;
 /*
  * Reset a queue back to its original empty state.  The return value is now
  * obsolete and is always set to pdPASS.
+ *
+ * Do not reset a queue set member that still holds items.
  */
 #define xQueueReset( xQueue )    xQueueGenericReset( ( xQueue ), pdFALSE )
 

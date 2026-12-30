@@ -317,6 +317,13 @@ BaseType_t xQueueGenericReset( QueueHandle_t xQueue,
     {
         taskENTER_CRITICAL();
         {
+            #if ( configUSE_QUEUE_SETS == 1 )
+                {
+                    /* Resetting a set member that holds items would leave stale events in the set. */
+                    configASSERT( ( xNewQueue != pdFALSE ) || ( pxQueue->pxQueueSetContainer == NULL ) || ( pxQueue->uxMessagesWaiting == ( UBaseType_t ) 0 ) );
+                }
+            #endif
+
             pxQueue->u.xQueue.pcTail = pxQueue->pcHead + ( pxQueue->uxLength * pxQueue->uxItemSize );
             pxQueue->uxMessagesWaiting = ( UBaseType_t ) 0U;
             pxQueue->pcWriteTo = pxQueue->pcHead;
@@ -2263,6 +2270,14 @@ void vQueueDelete( QueueHandle_t xQueue )
     configASSERT( pxQueue );
     configASSERT( listLIST_IS_EMPTY( &( pxQueue->xTasksWaitingToSend ) ) );
     configASSERT( listLIST_IS_EMPTY( &( pxQueue->xTasksWaitingToReceive ) ) );
+
+    #if ( configUSE_QUEUE_SETS == 1 )
+        {
+            /* Deleting a set member that holds items would leave stale events in the set. */
+            configASSERT( ( pxQueue->pxQueueSetContainer == NULL ) || ( pxQueue->uxMessagesWaiting == ( UBaseType_t ) 0 ) );
+        }
+    #endif
+
     traceQUEUE_DELETE( pxQueue );
 
     #if ( configQUEUE_REGISTRY_SIZE > 0 )
