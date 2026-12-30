@@ -1,12 +1,27 @@
 cmake_minimum_required(VERSION 3.15)
 
+# Optional FREERTOS_TARGET_PREFIX names all targets, including the config
+# and custom port supplied by the caller. Use a distinct binary directory
+# and directory-scoped variables for each instance. For example:
+#
+# foreach(name IN ITEMS motor sensor)
+#     set(FREERTOS_TARGET_PREFIX "${name}_")
+#     add_library(${name}_freertos_config INTERFACE)
+#     target_include_directories(${name}_freertos_config INTERFACE config/${name})
+#     set(FREERTOS_PORT GCC_POSIX)
+#     add_subdirectory(FreeRTOS-Kernel build-${name})
+# endforeach()
+#
+# Link each application to motor_freertos_kernel or sensor_freertos_kernel.
+# Leave FREERTOS_TARGET_PREFIX unset for the original target names.
+
 # User is responsible to one mandatory option:
 #   FREERTOS_PORT, if not specified and native port detected, uses the native compile.
 #
 # User is responsible for one library target:
-#   freertos_config ,typically an INTERFACE library
+#   ${FREERTOS_TARGET_PREFIX}freertos_config ,typically an INTERFACE library
 #
-# DEPRECATED: FREERTOS_CONFIG_FILE_DIRECTORY - but still supported if no freertos_config defined for now.
+# DEPRECATED: FREERTOS_CONFIG_FILE_DIRECTORY - but still supported if no ${FREERTOS_TARGET_PREFIX}freertos_config defined for now.
 #             May be removed at some point in the future.
 #
 # User can choose which heap implementation to use (either the implementations
@@ -15,25 +30,25 @@ cmake_minimum_required(VERSION 3.15)
 # heap implementation. If the option is not set, the cmake will use no heap
 # implementation (e.g. when only static allocation is used).
 
-# `freertos_config` target defines the path to FreeRTOSConfig.h and optionally other freertos based config files
-if(NOT TARGET freertos_config )
+# `${FREERTOS_TARGET_PREFIX}freertos_config` target defines the path to FreeRTOSConfig.h and optionally other freertos based config files
+if(NOT TARGET ${FREERTOS_TARGET_PREFIX}freertos_config )
     if (NOT DEFINED FREERTOS_CONFIG_FILE_DIRECTORY )
 
-        message(FATAL_ERROR " freertos_config target not specified.  Please specify a cmake target that defines the include directory for FreeRTOSConfig.h:\n"
-            "  add_library(freertos_config INTERFACE)\n"
-            "  target_include_directories(freertos_config SYSTEM\n"
+        message(FATAL_ERROR " ${FREERTOS_TARGET_PREFIX}freertos_config target not specified.  Please specify a cmake target that defines the include directory for FreeRTOSConfig.h:\n"
+            "  add_library(${FREERTOS_TARGET_PREFIX}freertos_config INTERFACE)\n"
+            "  target_include_directories(${FREERTOS_TARGET_PREFIX}freertos_config SYSTEM\n"
             "    INTERFACE\n"
             "      include) # The config file directory\n"
-            "  target_compile_definitions(freertos_config\n"
+            "  target_compile_definitions(${FREERTOS_TARGET_PREFIX}freertos_config\n"
             "    INTERFACE\n"
             "    projCOVERAGE_TEST=0)\n")
     else()
         message(WARNING " Using deprecated 'FREERTOS_CONFIG_FILE_DIRECTORY' - please update your project CMakeLists.txt file:\n"
-            "  add_library(freertos_config INTERFACE)\n"
-            "  target_include_directories(freertos_config SYSTEM\n"
+            "  add_library(${FREERTOS_TARGET_PREFIX}freertos_config INTERFACE)\n"
+            "  target_include_directories(${FREERTOS_TARGET_PREFIX}freertos_config SYSTEM\n"
             "    INTERFACE\n"
             "      include) # The config file directory\n"
-            "  target_compile_definitions(freertos_config\n"
+            "  target_compile_definitions(${FREERTOS_TARGET_PREFIX}freertos_config\n"
             "    INTERFACE\n"
             "    projCOVERAGE_TEST=0)\n")
     endif()
@@ -230,7 +245,7 @@ if(NOT FREERTOS_PORT)
         message(STATUS " Auto-Detected MINGW, setting FREERTOS_PORT=MSVC_MINGW")
         set(FREERTOS_PORT MSVC_MINGW CACHE STRING "FreeRTOS port name")
     endif()
-elseif((FREERTOS_PORT STREQUAL "A_CUSTOM_PORT") AND (NOT TARGET freertos_kernel_port) )
+elseif((FREERTOS_PORT STREQUAL "A_CUSTOM_PORT") AND (NOT TARGET ${FREERTOS_TARGET_PREFIX}freertos_kernel_port) )
     message(FATAL_ERROR " FREERTOS_PORT is set to A_CUSTOM_PORT. Please specify the custom port target with all necessary files. For example:\n"
     " Assuming a directory of:\n"
     "  FreeRTOSCustomPort/\n"
@@ -238,27 +253,27 @@ elseif((FREERTOS_PORT STREQUAL "A_CUSTOM_PORT") AND (NOT TARGET freertos_kernel_
     "    port.c\n"
     "    portmacro.h\n"
     " Where FreeRTOSCustomPort/CMakeLists.txt is a modified version of:\n"
-    "   add_library(freertos_kernel_port OBJECT)\n"
-    "   target_sources(freertos_kernel_port\n"
+    "   add_library(${FREERTOS_TARGET_PREFIX}freertos_kernel_port OBJECT)\n"
+    "   target_sources(${FREERTOS_TARGET_PREFIX}freertos_kernel_port\n"
     "     PRIVATE\n"
     "       port.c\n"
     "       portmacro.h)\n"
-    "   add_library(freertos_kernel_port_headers INTERFACE)\n"
-    "     target_include_directories(freertos_kernel_port_headers INTERFACE \n"
+    "   add_library(${FREERTOS_TARGET_PREFIX}freertos_kernel_port_headers INTERFACE)\n"
+    "     target_include_directories(${FREERTOS_TARGET_PREFIX}freertos_kernel_port_headers INTERFACE \n"
     "      .)\n"
-    "   target_link_libraries(freertos_kernel_port\n"
+    "   target_link_libraries(${FREERTOS_TARGET_PREFIX}freertos_kernel_port\n"
     "     PRIVATE\n"
-    "       freertos_kernel_port_headers\n"
-    "       freertos_kernel_include)")
+    "       ${FREERTOS_TARGET_PREFIX}freertos_kernel_port_headers\n"
+    "       ${FREERTOS_TARGET_PREFIX}freertos_kernel_include)")
 endif()
 
-add_library(freertos_kernel STATIC)
+add_library(${FREERTOS_TARGET_PREFIX}freertos_kernel STATIC)
 
 ########################################################################
 add_subdirectory(include)
 add_subdirectory(portable)
 
-target_sources(freertos_kernel PRIVATE
+target_sources(${FREERTOS_TARGET_PREFIX}freertos_kernel PRIVATE
     croutine.c
     event_groups.c
     list.c
@@ -269,20 +284,20 @@ target_sources(freertos_kernel PRIVATE
 )
 
 if (DEFINED FREERTOS_HEAP )
-    # User specified a heap implementation add heap implementation to freertos_kernel.
-    target_sources(freertos_kernel PRIVATE
+    # User specified a heap implementation add heap implementation to ${FREERTOS_TARGET_PREFIX}freertos_kernel.
+    target_sources(${FREERTOS_TARGET_PREFIX}freertos_kernel PRIVATE
         # If FREERTOS_HEAP is digit between 1 .. 5 - it is heap number, otherwise - it is path to custom heap source file
         $<IF:$<BOOL:$<FILTER:${FREERTOS_HEAP},EXCLUDE,^[1-5]$>>,${FREERTOS_HEAP},portable/MemMang/heap_${FREERTOS_HEAP}.c>
     )
 endif()
 
 
-target_link_libraries(freertos_kernel
+target_link_libraries(${FREERTOS_TARGET_PREFIX}freertos_kernel
     PUBLIC
-        freertos_kernel_include
-        freertos_kernel_port_headers
+        ${FREERTOS_TARGET_PREFIX}freertos_kernel_include
+        ${FREERTOS_TARGET_PREFIX}freertos_kernel_port_headers
     PRIVATE
-        freertos_kernel_port
+        ${FREERTOS_TARGET_PREFIX}freertos_kernel_port
 
 )
 
