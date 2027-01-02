@@ -129,6 +129,10 @@
     LDRNE   R4, [R4]
     STR     R4, [R2]
 
+    /* Clear the exclusive monitor, so that an interrupted LDREX/STREX sequence
+    of the restored task fails as expected. */
+    CLREX
+
     /* Restore all system mode registers other than the SP (which is already
     being used). */
     POP     {R0-R12, R14}
@@ -246,6 +250,9 @@ exit_without_switch:
     POP     {LR}
     MSR     SPSR_cxsf, LR
     POP     {LR}
+    /* Clear the exclusive monitor, so that an interrupted LDREX/STREX sequence
+    of the interrupted task fails as expected. */
+    CLREX
     MOVS    PC, LR
 
 switch_before_exit:
