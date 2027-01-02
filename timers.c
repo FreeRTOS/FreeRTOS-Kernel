@@ -356,6 +356,10 @@
                 pxNewTimer->ucStatus = 0x00;
                 prvInitialiseNewTimer( pcTimerName, xTimerPeriodInTicks, xAutoReload, pvTimerID, pxCallbackFunction, pxNewTimer );
             }
+            else
+            {
+                traceTIMER_CREATE_FAILED();
+            }
 
             traceRETURN_xTimerCreate( pxNewTimer );
 
