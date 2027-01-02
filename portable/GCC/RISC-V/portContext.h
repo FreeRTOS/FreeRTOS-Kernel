@@ -90,9 +90,16 @@
         #endif
 
         #define portFPU_REG_SIZE                ( __riscv_flen / 8 )
-        #define portFPU_REG_COUNT               33 /* 32 Floating point registers plus one CSR. */
+        #define portFPU_REG_COUNT               32 /* 32 Floating point registers. */
         #define portFPU_REG_OFFSET( regIndex )  ( ( 2 * portWORD_SIZE ) + ( regIndex * portFPU_REG_SIZE ) )
-        #define portFPU_CONTEXT_SIZE            ( portFPU_REG_SIZE * portFPU_REG_COUNT )
+
+        /* 32 floating point registers plus fcsr. fcsr is saved with store_x,
+         * so it takes portWORD_SIZE bytes, not portFPU_REG_SIZE bytes. Sizing
+         * it as portFPU_REG_SIZE overflows the FPU frame when FLEN < XLEN
+         * (RV64 with F only), and misaligns the FPU frame when FLEN > XLEN
+         * (RV32 with D). With this size portCONTEXT_SIZE + portFPU_CONTEXT_SIZE
+         * is a multiple of 16 bytes for every XLEN/FLEN combination. */
+        #define portFPU_CONTEXT_SIZE            ( ( portFPU_REG_SIZE * portFPU_REG_COUNT ) + portWORD_SIZE )
     #else
         #error configENABLE_FPU must not be set to 1 if the hardware does not have FPU
     #endif
