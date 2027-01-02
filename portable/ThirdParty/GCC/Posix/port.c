@@ -108,6 +108,12 @@ static sigset_t xSchedulerOriginalSignalMask;
 static pthread_t hMainThread = ( pthread_t ) NULL;
 static volatile BaseType_t uxCriticalNesting;
 static BaseType_t xSchedulerEnd = pdFALSE;
+/* Publishing from the tick signal handler requires lock-free atomics. */
+#if __GCC_ATOMIC_POINTER_LOCK_FREE != 2
+    #error The FreeRTOS POSIX port requires lock-free pointer atomics.
+#endif
+static Thread_t * pxRunningThread = NULL;
+static pthread_mutex_t xTickTargetMutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t hTimerTickThread;
 static bool xTimerTickThreadShouldRun;
 static uint64_t prvStartTimeNs;
@@ -195,6 +201,16 @@ void prvFatalError( const char * pcCall,
 }
 /*-----------------------------------------------------------*/
 
+static void prvCheckPthreadResult( const char * pcCall,
+                                   int iRet )
+{
+    if( iRet != 0 )
+    {
+        prvFatalError( pcCall, iRet );
+    }
+}
+/*-----------------------------------------------------------*/
+
 static void prvPortSetCurrentThreadName( const char * pxThreadName )
 {
     #ifdef __APPLE__
@@ -275,6 +291,7 @@ BaseType_t xPortStartScheduler( void )
     hMainThread = pthread_self();
     prvPortSetCurrentThreadName( "Scheduler" );
 
+    __atomic_store_n( &pxRunningThread, prvGetThreadFromTask( xTaskGetCurrentTaskHandle() ), __ATOMIC_RELEASE );
     /* Start the timer that generates the tick ISR(SIGALRM).
      * Interrupts are disabled here already. */
     prvSetupTimerInterrupt();
@@ -329,7 +346,8 @@ void vPortEndScheduler( void )
 
     /* Stop the timer tick thread. */
     xTimerTickThreadShouldRun = false;
-    pthread_join( hTimerTickThread, NULL );
+    prvCheckPthreadResult( "pthread_join", pthread_join( hTimerTickThread, NULL ) );
+    __atomic_store_n( &pxRunningThread, NULL, __ATOMIC_RELEASE );
 
     /* Check whether the current thread is a FreeRTOS thread.
      * This has to happen before the scheduler is signaled to exit
@@ -459,12 +477,15 @@ static void * prvTimerTickHandler( void * arg )
 
     while( xTimerTickThreadShouldRun )
     {
-        /*
-         * signal to the active task to cause tick handling or
-         * preemption (if enabled)
-         */
-        Thread_t * thread = prvGetThreadFromTask( xTaskGetCurrentTaskHandle() );
-        pthread_kill( thread->pthread, SIGALRM );
+        Thread_t * thread;
+
+        prvCheckPthreadResult( "pthread_mutex_lock", pthread_mutex_lock( &xTickTargetMutex ) );
+        thread = __atomic_load_n( &pxRunningThread, __ATOMIC_ACQUIRE );
+        if( thread != NULL )
+        {
+            pthread_kill( thread->pthread, SIGALRM );
+        }
+        prvCheckPthreadResult( "pthread_mutex_unlock", pthread_mutex_unlock( &xTickTargetMutex ) );
         usleep( portTICK_RATE_MICROSECONDS );
     }
 
@@ -531,13 +552,25 @@ void vPortThreadDying( void * pxTaskToDelete,
 void vPortCancelThread( void * pxTaskToDelete )
 {
     Thread_t * pxThreadToCancel = prvGetThreadFromTask( pxTaskToDelete );
+    Thread_t * pxExpected = pxThreadToCancel;
+    sigset_t xPreviousMask;
+
+    /* A tick must not suspend this task while it holds the mutex. */
+    prvCheckPthreadResult( "pthread_sigmask", pthread_sigmask( SIG_BLOCK, &xAllSignals, &xPreviousMask ) );
+    prvCheckPthreadResult( "pthread_mutex_lock", pthread_mutex_lock( &xTickTargetMutex ) );
+
+    /* Clear the target before cleanup under the same mutex used to send ticks.
+     * A removed task cannot be published again. */
+    ( void ) __atomic_compare_exchange_n( &pxRunningThread, &pxExpected, NULL, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED );
+    prvCheckPthreadResult( "pthread_mutex_unlock", pthread_mutex_unlock( &xTickTargetMutex ) );
+    prvCheckPthreadResult( "pthread_sigmask", pthread_sigmask( SIG_SETMASK, &xPreviousMask, NULL ) );
 
     /*
      * The thread has already been suspended so it can be safely cancelled.
      */
     pthread_cancel( pxThreadToCancel->pthread );
     event_signal( pxThreadToCancel->ev );
-    pthread_join( pxThreadToCancel->pthread, NULL );
+    prvCheckPthreadResult( "pthread_join", pthread_join( pxThreadToCancel->pthread, NULL ) );
     event_delete( pxThreadToCancel->ev );
 }
 /*-----------------------------------------------------------*/
@@ -624,6 +657,7 @@ static void prvSuspendSelf( Thread_t * thread )
 
 static void prvResumeThread( Thread_t * xThreadId )
 {
+    __atomic_store_n( &pxRunningThread, xThreadId, __ATOMIC_RELEASE );
     if( pthread_self() != xThreadId->pthread )
     {
         event_signal( xThreadId->ev );
